@@ -1,0 +1,21 @@
+--- a/web/src/app/checks.ts
++++ b/web/src/app/checks.ts
+@@ -45,8 +45,7 @@
+   const label = 'Browser';
+   if (!c) return { id: 'browser', label, state: 'warn', detail: 'Only Google Chrome and Firefox are tested. This browser may work if every other check passes.' };
+   if (c.major < MIN_CHROME) return { id: 'browser', label: `Chrome ${c.major}`, state: 'warn', detail: `Only the latest Chrome is tested (${MIN_CHROME} or newer). Update Chrome (Help, About Google Chrome) if something does not work.` };
+-  if (c.brand !== 'Google Chrome') return { id: 'browser', label: `${c.brand} ${c.major}`, state: 'warn', detail: 'Only Google Chrome and Firefox are tested. This browser may work if every other check passes.' };
+-  return { id: 'browser', label: `Chrome ${c.major}`, state: 'ok', detail: 'A tested browser.' };
++  return { id: 'browser', label: `${c.brand === 'Google Chrome' ? 'Chrome' : c.brand} ${c.major}`, state: 'ok', detail: 'A supported browser.' };
+ }
+ 
+ export function checkIsolation(): Check {
+@@ -56,7 +55,7 @@
+       detail: `This address is not secure, so ${browserName()} turns off what the game needs. Open the server's https:// address instead.` };
+   }
+   if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') {
+-    return { id: 'isolation', label, state: 'fail', detail: 'The page is not cross-origin isolated (no SharedArrayBuffer). Open it from the NFSU2 web server, not another server.' };
++    return { id: 'isolation', label, state: 'fail', detail: 'The page is not cross-origin isolated (no SharedArrayBuffer). Check that the server sends the required cross-origin isolation headers.' };
+   }
+   try { new WebAssembly.Memory({ initial: 1, maximum: 65536, shared: true }); }
+   catch (e) { return { id: 'isolation', label, state: 'fail', detail: `Shared 4 GB WebAssembly memory is not available: ${e}` }; }
