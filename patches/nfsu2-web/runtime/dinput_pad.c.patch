@@ -1,28 +1,168 @@
 --- a/runtime/dinput_pad.c
 +++ b/runtime/dinput_pad.c
-@@ -269,7 +269,6 @@
+@@ -53,12 +53,9 @@
+  * Those effects are made for wheels (0x5cd1f0 sorts a device by its type:
+  * 0x16 driving, 0x14 joystick, 0x15 gamepad; the constant force, the springs
+  * and the steering feel are a wheel's).  On a gamepad the game makes one
+- * sine or square "rumble" with every level at zero and never changes it
+- * (measured with NFSU2_FF_LOG in quick races: crashes, full-lock turns,
+- * revving at the start), so the pad also rumbles on the player car's own
+- * jolts, as the console versions do (ff_jolt).
+- *   NFSU2_FF=0          no force feedback and no rumble (the pad as before;
+- *                       settings.ini "rumble = off")
++ * sine or square "rumble" with every level at zero and never changes it.
++ * The NFSU1 adapter supplies impact and slip feedback from local-car physics.
++ *   NFSU2_FF=0          start with vibration off; the native menu can enable it
+  *   NFSU2_FF_LOG=1      log the effects the game creates, changes, starts and
+  *                       stops, and the motor levels when they change      */
+ #include "cpu.h"
+@@ -183,7 +180,9 @@
+     for (int i = 0; i < 8; i++) MR8(p + 8 + i) = d4[i];
+ }
+ /* guidInstance never changes: the game keys saved bindings on it. */
+-static const uint8_t k_inst_d4[8] = {0x80, 0x00, 'N', 'F', 'S', 'U', '2', 0x01};
++/* Keep NFSU1 defaults distinct from the old NFSU2-shaped device whose
++ * combined trigger axis produced full throttle at rest. */
++static const uint8_t k_inst_d4[8] = {0x80, 0x00, 'N', 'F', 'S', 'U', '1', 0x02};
+ #define INST_D1 0x50414447u               /* "GDAP" */
+ static void put_instance_guid(uint32_t p){ put_guid(p, INST_D1, 0x4E46, 0x11F0, k_inst_d4); }
+ int dipad_guid(uint32_t g){
+@@ -269,7 +268,7 @@
       * "Press a button" prompt, which only a pad button ends. */
      static int seen = 0;
      if (mode == MODE_HOTPLUG || !seen){
 -        if (mem_is_committed(0x8364e8u)) MR32(0x8364e8u) = mode == MODE_HOTPLUG || !s.connected;
++        if (mem_is_committed(0x736340u)) MR32(0x736340u) = mode == MODE_HOTPLUG || !s.connected;
          if (!s.connected) return 0;
      }
      seen = 1;
-@@ -377,7 +376,7 @@
+@@ -376,11 +375,13 @@
+     if (on < 0) on = gamepad_env_flag("NFSU2_PAD_FE_KEYS", 1);
      uint32_t press = buttons & ~d->fe_prev, rel = d->fe_prev & ~buttons;
      d->fe_prev = buttons;
-     if (!on || !mem_is_committed(0x8654a7u)) return;
+-    if (!on || !mem_is_committed(0x8654a7u)) return;
 -    int fe = MR32(0x8654a4u) == 3u;
-+    int fe = 0; /* NFSU2 GameFlow is not present in NFSU1. */
++    if (!on || !mem_is_committed(0x7363a8u)) return;
++    /* NFSU1's WM_CHAR editor (0x411340) needs Enter/Escape while a
++     * text field is active. Normal menus use the native action table.
++     * View remains the native action; it must not type a 'q' here. */
++    int fe = MR32(0x7363a8u) != 0;
      fe_key(&d->fe_down[0], !!(press & 1u << PAD_A), !!(rel & 1u << PAD_A), fe, 0x0D, 0x1C, 0x0D);
      fe_key(&d->fe_down[1], !!(press & 1u << PAD_B), !!(rel & 1u << PAD_B), fe, 0x1B, 0x01, 0x1B);
-     fe_key(&d->fe_down[2], !!(press & 1u << PAD_BACK), !!(rel & 1u << PAD_BACK), fe, 'Q', 0x10, 'q');
-@@ -602,6 +601,8 @@
- static int g_jhn;
- static float g_jolt_age, g_jolt_logt;   /* world seconds since this car appeared; since the last speed line */
- static void ff_jolt(void){
-+    g_jolt = 0.f; g_jolt_car = 0;
-+    return; /* NFSU2 physics globals are not present in NFSU1. */
-     uint32_t pl = mem_is_committed(0x8900acu + 3u) ? MR32(0x8900acu) : 0u;
-     uint32_t car = pl && mem_is_committed(pl + 7u) ? MR32(pl + 4u) : 0u;
-     float dt = MRF32(0x865154u);
+-    fe_key(&d->fe_down[2], !!(press & 1u << PAD_BACK), !!(rel & 1u << PAD_BACK), fe, 'Q', 0x10, 'q');
+ }
+
+ /* ---- the default layout ------------------------------------------------------------
+@@ -506,17 +507,13 @@
+ static uint32_t g_ff_gain = 10000u;     /* DIPROP_FFGAIN */
+ static int g_ff_paused, g_ff_actoff;    /* SendForceFeedbackCommand */
+ static int ff_log(void){ static int v = -1; if (v < 0){ const char *e = getenv("NFSU2_FF_LOG"); v = e && *e && *e != '0'; } return v; }
+-/* force feedback is reported when the platform can rumble the controller
+- * (NFSU2_FF=0: never); decided once, when the game first asks */
++/* Capabilities describe the controller, independently of its current
++ * preference. NFSU1 can turn vibration on in-game after a website-off launch.
++ * The live native setting gates motor output in ff_mix. */
++int nfsu1_controller_vibration(void);
++void nfsu1_controller_rumble(float *strong, float *weak);
+ int dipad_ff_on(void){
+-    static int v = -1;
+-    if (v < 0){
+-        if (!gamepad_env_flag("NFSU2_FF", 1)) v = 0;
+-        else if (gamepad_rumble_ok()) v = 1;
+-        else return 0;                  /* no motors yet: ask again next time */
+-        if (pad_log() || ff_log()) fprintf(stderr, "[pad] force feedback %s\n", v ? "on: effects play as rumble" : "off (NFSU2_FF=0)");
+-    }
+-    return v;
++    return gamepad_rumble_ok();
+ }
+ static double ff_now(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
+ static const char *ff_name(int k){
+@@ -582,62 +579,7 @@
+                           e->env, e->att_lvl, e->att_us, e->fade_lvl, e->fade_us);
+     if (fl & DIEP_START) eff_start(e, 1u, 0u);
+     return DI_OK;
+-}
+-/* The player car's jolts: impacts and hard landings.  car+0x70 is the
+- * velocity (m/s), [0x865154] this frame's world step (s; 0 while the world
+- * stands), [0x8654a4] 6 in the world.  A change of velocity over the last
+- * 30 ms of world time (the same window at 60 and 120 fps: a crash may take
+- * two steps at 120) that driving cannot make (more than 40 m/s^2, about 4 g)
+- * is a hit: its excess sets the level (4 m/s and more: full), on the strong
+- * motor and a little of it on the weak one, decaying with a time constant of
+- * 0.12 s.  A jump of more than 60 m/s is the game putting the car back (a
+- * reset, a teleport), not a hit, and so is everything in the car's first
+- * second (the race intro drops it onto the grid: 8.8 m/s, measured).
+- * Measured in a quick race at 60 fps: 6.4 m/s for a wall at 23 m/s, 16 m/s
+- * for a crash, 1.2 to 5 m/s scraping along a barrier. */
+-static float g_jolt;                    /* 0..1, decaying */
+-static uint32_t g_jolt_car;
+-#define JOLT_HIST 32
+-static struct { float v[3], t; } g_jh[JOLT_HIST];   /* velocity at world time t (s), newest at g_jhn - 1 */
+-static int g_jhn;
+-static float g_jolt_age, g_jolt_logt;   /* world seconds since this car appeared; since the last speed line */
+-static void ff_jolt(void){
+-    uint32_t pl = mem_is_committed(0x8900acu + 3u) ? MR32(0x8900acu) : 0u;
+-    uint32_t car = pl && mem_is_committed(pl + 7u) ? MR32(pl + 4u) : 0u;
+-    float dt = MRF32(0x865154u);
+-    if (MR32(0x8654a4u) != 6u || !car || !mem_is_committed(car + 0x7bu)){ g_jolt_car = 0; g_jolt = 0; return; }
+-    float v[3] = { MRF32(car + 0x70u), MRF32(car + 0x74u), MRF32(car + 0x78u) };
+-    if (!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2])) return;
+-    if (!(dt > 0.f && dt < 0.25f)) return;              /* the world stands (pause, a menu over it) */
+-    g_jolt_age = car == g_jolt_car ? g_jolt_age + dt : 0.f;
+-    if (ff_log() && (g_jolt_logt += dt) >= 2.f){
+-        g_jolt_logt = 0.f;
+-        fprintf(stderr, "[ff] car speed %.1f m/s\n", (double)sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
+-    }
+-    if (car != g_jolt_car) g_jhn = 0;
+-    float now = g_jolt_age;
+-    if (car == g_jolt_car && g_jolt_age > 1.f && g_jhn > 0){
+-        /* the oldest sample still inside the 30 ms window (or the oldest kept) */
+-        int k = g_jhn - 1;
+-        while (k > 0 && now - g_jh[(k - 1) % JOLT_HIST].t <= 0.030f && g_jhn - k < JOLT_HIST - 1) k--;
+-        const float *o = g_jh[k % JOLT_HIST].v;
+-        float span = now - g_jh[k % JOLT_HIST].t;
+-        float dx = v[0] - o[0], dy = v[1] - o[1], dz = v[2] - o[2];
+-        float dv = sqrtf(dx * dx + dy * dy + dz * dz);
+-        float hit = dv - 40.f * span;
+-        if (dv < 60.f && hit > 0.f){
+-            float lvl = hit / 4.f;
+-            if (lvl > 1.f) lvl = 1.f;
+-            if (lvl > g_jolt + 0.05f && ff_log()) fprintf(stderr, "[ff] jolt %.2f m/s in %.1f ms: level %.2f\n", (double)dv, (double)span * 1000.0, (double)lvl);
+-            if (lvl > g_jolt) g_jolt = lvl;
+-        }
+-    }
+-    { int n = g_jhn % JOLT_HIST; g_jh[n].v[0] = v[0]; g_jh[n].v[1] = v[1]; g_jh[n].v[2] = v[2]; g_jh[n].t = now; g_jhn++; }
+-    g_jolt *= expf(-dt / 0.12f);
+-    if (g_jolt < 0.01f) g_jolt = 0.f;
+-    g_jolt_car = car;
+ }
+-
+ /* Every frame (GetDeviceState): the running effects as two motor levels.
+  * A periodic effect is a vibration: slow ones (period 60 ms and more, 16 Hz
+  * and less) on the strong, low-frequency motor, fast ones (25 ms and less)
+@@ -648,6 +590,10 @@
+ static float g_ff_last[2] = { -1.f, -1.f };
+ static void ff_mix(void){
+     if (!dipad_ff_on()) return;
++    if (nfsu1_controller_vibration() != 1){
++        gamepad_rumble(0.f, 0.f);
++        return;
++    }
+     double now = ff_now();
+     double strong = 0, weak = 0;
+     for (int i = 0; i < NEFF; i++){
+@@ -675,8 +621,12 @@
+             else { strong += a * 0.5; weak += a * 0.5; }
+         } else if (e->kind == EF_CONST || e->kind == EF_RAMP) weak += a * 0.5;
+     }
+-    ff_jolt();
+-    strong += g_jolt; weak += g_jolt * 0.4f;
++    float impact, drift;
++    nfsu1_controller_rumble(&impact, &drift);
++    if (!g_ff_paused){
++        strong = fmax(strong, impact);
++        weak = fmax(weak, drift);
++    }
+     if (g_ff_actoff){ strong = 0; weak = 0; }
+     float s = strong > 1 ? 1.f : (float)strong, w = weak > 1 ? 1.f : (float)weak;
+     gamepad_rumble(s, w);

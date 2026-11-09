@@ -38,6 +38,11 @@ graphics, input, saves, date/time, audio, startup movies, and shader handling.
 The input overlay extends the pinned keyboard event rings with a separate
 driving stream; original physical keys and text remain available to menus and
 chat. The upstream MIT notice remains in `patches/nfsu2-web.LICENSE`.
+The controller overlay reuses that same pinned DirectInput device and browser
+Gamepad API transport, with handwritten PC 1.4 defaults, native rescan and text
+entry integration. Handwritten gamepad impact/slip feedback uses read-only
+analysis of PC 1.4 car fields and its post-physics calling convention. It
+includes no emitted game instructions or new upstream source revision.
 The minimap projection overlay adapts that same pinned renderer and its existing
 WGSL coordinate helper. Its road-pass trace comes from read-only local PC 1.4
 analysis; D9VK issue #197 is a symptom reference only, with no D9VK code reused.

@@ -16,7 +16,7 @@ control difficulty, transmission and camera.
 | Audio | Sound output and audio response. |
 | When the game loses focus | Pause (default) freezes the game and sound when switching tabs or windows, then resumes on return. Keep running continues the game. The game’s network background-run flag can keep its network screens running with sound muted. Applies on the next launch. |
 | Touch controls | Steering mode (Buttons, Thumb stick, Tilt), Level horizon (during Tilt steering) and Touch controls size (Small, Medium, Large) on mobile/touch devices. |
-| Controller | Device policy, dead zones, trigger threshold and vibration permission. |
+| Controller | Device policy, dead zones, trigger threshold and vibration. |
 
 Open **Game data** to download or restore a ZIP backup of profiles and settings.
 The game data cache is separate from these backups.
@@ -45,6 +45,22 @@ the resulting actions.
 The game's **Options → Controller → Controller Setup** entry opens keyboard
 configuration too; the original English menu calls the category “Controller”.
 Aliases are stored separately from save backups in browser local storage.
+
+For a controller, keep **Controls → Controller** on, then press a controller
+button with the game tab focused so the browser exposes it. Connecting after
+launch is supported. The default Xbox layout uses the left stick to steer,
+RT for throttle, LT for brake, RB for handbrake, LB for nitrous, A/X to shift
+up/down, B to look back, Y for camera, View to reset and Menu to pause.
+Use the D-pad or left stick in menus, A to select and B to go back.
+The corrected virtual controller has a new device identity, so its first launch
+uses these defaults; subsequent in-game controller bindings are retained.
+The website's **Controller vibration** choice sets the game's vibration option
+when a profile loads. Changes made in either in-game controller menu are
+reflected on the website when the game closes. Steering uses the game's wheel
+effects. Abrupt impacts drive the heavy motor; drifting and burnouts use both
+motors, sampled from the local car's tyre slip and ground contact. Smooth
+straight-line driving can be quiet.
+
 On phones and tablets, on-screen touch controls automatically switch between
 menu navigation (including a mobile text-entry keyboard button) and driving
 controls (with Buttons, Thumb stick or Tilt steering, Gas-to-Nitro pedal slide

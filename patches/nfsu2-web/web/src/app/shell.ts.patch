@@ -211,7 +211,19 @@
    away?.stop(); away = null;
    exitFullscreen();
    untrack?.(); untrack = null;
-@@ -473,31 +507,24 @@
+@@ -455,8 +489,10 @@
+   $('#app').inert = false;
+ }
+
+-function onExit(s: GameSession, code: number) {
++async function onExit(s: GameSession, code: number) {
+   if (session !== s) return;
++  const vibration = s.input?.vibration?.() ?? null;
++  starting = true; // finish syncing controller options before the next Play
+   const seconds = (performance.now() - s.started) / 1000;
+   log.add(`[app] the game exited with code ${code} after ${seconds.toFixed(1)} s`);
+   s.terminate();
+@@ -473,31 +509,42 @@
    if (fatal) setPhase('exited', 'Did not start', `The game was stopped: ${fatal}. Download the log to see why; ` +
      (firefoxVersion() !== null ? 'about:support, Graphics, shows what Firefox thinks of the graphics.' : 'chrome://gpu shows what Chrome thinks of the graphics.'));
    else {
@@ -234,6 +246,24 @@
    void saves.refresh();               // new or changed profiles
    showNewer();                        // the note on the log, now that there is one
    void checkNewer();
++  try {
++    // The in-game controller menu edits the same choice for the next launch.
++    // Address overrides are temporary and must not rewrite website settings.
++    if (vibration !== null && !('NFSU2_FF' in ENVIRONMENT) &&
++        vibration !== (resolved().env.NFSU2_FF !== '0')) {
++      const text = await readText(SAVE, 'settings.ini') ?? TEMPLATE;
++      const next = putKey(text, 'rumble', vibration ? 'on' : 'off').text;
++      await writeFile(SAVE, 'settings.ini', next);
++      settingsText = next;
++      await settings.refresh();
++      log.add(`[app] controller vibration: ${vibration ? 'on' : 'off'} (in-game setting)`);
++    }
++  } catch (e) {
++    log.add(`[app] controller vibration setting could not be saved: ${e}`);
++  } finally {
++    starting = false;
++    updatePlay();
++  }
  }
  
 -/** the game finished writing a file of the save folder: a profile is the player's progress */
@@ -252,7 +282,7 @@
  }
  /** the newest profile in this browser (listProfiles sorts by time), or null */
  async function newestProfile() { return (await listProfiles(SAVE).catch(() => []))[0] ?? null; }
-@@ -519,7 +546,10 @@
+@@ -519,7 +566,10 @@
  /** the controls sheet of the start page, in a dialog (F9, Controls, while the game runs) */
  function openHelp() {
    const body = $('#help-body');
@@ -264,7 +294,7 @@
    $<HTMLDialogElement>('#help').showModal();
  }
  
-@@ -579,16 +609,9 @@
+@@ -579,16 +629,9 @@
    const m = $<HTMLDialogElement>('#menu');
    if (m.open) { m.close(); return; }
    m.querySelector<HTMLButtonElement>('[data-act="fullscreen"]')!.textContent = isFullscreen() ? 'Leave full screen' : 'Full screen';
@@ -282,7 +312,7 @@
    $('#stage').classList.add('cursor');
    m.showModal();
  }
-@@ -600,26 +623,13 @@
+@@ -600,26 +643,13 @@
        m.close();
        toggleFullscreen();
        break;
@@ -310,7 +340,7 @@
        break;
      }
    }
-@@ -640,10 +650,7 @@
+@@ -640,10 +670,7 @@
    if (!quitAt || quitAt.s !== s) return 0;
    return quitAt.forced && performance.now() - quitAt.t > STOP_AFTER_MS ? 2 : 1;
  }
@@ -322,7 +352,7 @@
  
  // ------------------------------------------------------------- helpers --
  function confirmBox(title: string, body: Node | string, ok: string, danger = false, about = '', cancel = 'Cancel'): Promise<boolean> {
-@@ -657,7 +664,7 @@
+@@ -657,7 +684,7 @@
    d.showModal();
    return new Promise(res => d.addEventListener('close', () => res(d.returnValue === 'ok'), { once: true }));
  }
@@ -331,7 +361,7 @@
  
  // --------------------------------------------------------- game module --
  // A failed download (Wi-Fi drop, the server restarting, the module not built
-@@ -824,7 +831,7 @@
+@@ -824,7 +851,7 @@
    const asked = TEST_PARAMS.some(k => addr.has(k));
    const dev = asked && await devServer();
    const given = takeParams(dev);
@@ -340,7 +370,7 @@
    fps = new FpsOverlay($('#fps'));
    // made here once: a closure made per game (in startGame) would keep that game's scope reachable
    fps.extra = () => session?.stats() ?? {};
-@@ -834,7 +841,7 @@
+@@ -834,7 +861,7 @@
      readOnly: () => !instance.owner, say: pageToast,
    }, $('#online'));
    // who plays on this server now (Online): only while no game runs here
@@ -349,7 +379,7 @@
    window.addEventListener('online', () => players?.now());
    window.addEventListener('resize', placeNotices);
    download = new Predownload(s => saves.showData(s), logLine);
-@@ -842,6 +849,11 @@
+@@ -842,6 +869,11 @@
      saveDir: SAVE, busy: () => !!session || starting || !instance.owner, confirm: confirmBox,
      onRestored: () => { void loadSettings(); void settings.refresh(); }, download,
    });
@@ -361,7 +391,7 @@
    $<HTMLButtonElement>('#play').onclick = () => void play();
    $<HTMLButtonElement>('#retry').onclick = () => void loadModule();
    $<HTMLButtonElement>('#reload').onclick = () => void reload();
-@@ -849,13 +861,17 @@
+@@ -849,13 +881,17 @@
    $('#menu').addEventListener('click', e => { const a = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act]'); if (a) void menuAction(a.dataset.act!); });
    $('#menu').addEventListener('close', () => { $('#stage').classList.remove('cursor'); $('#stage').querySelector('canvas')?.focus(); });
  
@@ -371,19 +401,19 @@
    window.addEventListener('keydown', e => {
 -    if (session && (e.code === 'F8' || e.code === 'F9')) {
 +    if (session && e.code === 'F10') {
-+      e.preventDefault(); e.stopImmediatePropagation();
+       e.preventDefault(); e.stopImmediatePropagation();
 +      if (!e.repeat) toast(`Custom driving bindings ${toggleKeyboardAliases() ? 'on' : 'off'}. F10 toggles.`, 3500);
 +      return;
 +    }
 +    if (session && e.code === 'F9') {
-       e.preventDefault(); e.stopImmediatePropagation();
++      e.preventDefault(); e.stopImmediatePropagation();
        if (e.repeat) return;
 -      if (e.code === 'F8') toast(`Frame-rate counter: ${fps.cycle()}`, 1500); else openMenu();
 +      openMenu();
        return;
      }
      // Enter plays only when nothing else has the focus (or Play itself does): a
-@@ -900,6 +916,7 @@
+@@ -900,6 +936,7 @@
      newer: () => newer, tried: () => tried,
      env: () => resolved().env, settingsText: () => settingsText, checks: () => [...checks.values()],
      fpsMode: (m?: FpsMode) => { if (m && FPS_MODES.includes(m)) fps.set(m); return fps.mode; },

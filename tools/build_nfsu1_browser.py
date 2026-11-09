@@ -47,6 +47,7 @@ def main():
                     "--upstream", str(upstream)], check=True)
     subprocess.run(["node", str(ROOT / "tools/browser_startup_smoke.mjs"), str(upstream)], check=True)
     subprocess.run(["node", str(ROOT / "tools/keyboard_smoke.mjs"), str(upstream)], check=True)
+    subprocess.run(["node", str(ROOT / "tools/gamepad_smoke.mjs"), str(upstream)], check=True)
     subprocess.run(["node", "build.mjs"], cwd=web, check=True)
     dist = web / "dist"
     missing = [name for name in ASSETS if not (dist / name).is_file()]
@@ -96,6 +97,7 @@ def main():
         "overlay_script_sha256": digest(ROOT / "tools/apply_browser_profile.sh"),
         "menu_sources": {str(p.relative_to(ROOT)): digest(p) for p in sorted((ROOT / "browser").glob("*")) if p.is_file()},
         "keyboard_smoke_sha256": digest(ROOT / "tools/keyboard_smoke.mjs"),
+        "gamepad_smoke_sha256": digest(ROOT / "tools/gamepad_smoke.mjs"),
         "builder_sha256": digest(Path(__file__)),
         "startup_smoke_sha256": digest(ROOT / "tools/browser_startup_smoke.mjs"),
         "server_cargo_sha256": digest(ROOT / "server/Cargo.toml"),

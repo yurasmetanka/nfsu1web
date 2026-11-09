@@ -70,7 +70,7 @@
 +    { key: 'gamepad_deadzone', label: 'Stick dead zone', help: 'Ignore small stick movements to prevent drift.', c: { t: 'num', min: 0, max: 0.9, step: 0.01 } },
 +    { key: 'gamepad_trigger_deadzone', label: 'Trigger dead zone', help: 'Ignore slight trigger input.', c: { t: 'num', min: 0, max: 0.9, step: 0.01 } },
 +    { key: 'gamepad_trigger_click', label: 'Trigger full press', help: 'How far to press a trigger for full throttle or brake.', c: { t: 'num', min: 0, max: 1, step: 0.01 } },
-+    { key: 'rumble', label: 'Controller vibration', help: 'Allow force feedback when the game and connected controller provide it.', c: { t: 'switch' } },
++    { key: 'rumble', label: 'Controller vibration', help: 'Use the game’s road and impact feedback. Applies when you launch the game.', c: { t: 'switch' } },
    ] },
  ];
  

@@ -144,3 +144,47 @@ context.starting = true;
 await context.runStartGame();
 assert.equal(startOptions.env.NFSU2_BACKGROUND, 'run', 'keep running survives startup and reaches the shared lifecycle host');
 console.log('Overlaid startGame startup smoke passed for a fresh profile. No browser was launched.');
+
+// Exercise the actual exit path: in-game vibration changes return to website
+// settings, while unknown state and temporary address overrides do not write.
+const exitSource = between('async function onExit(', '\n\n/** The host reported');
+const exitCode = await esbuild.transform(exitSource, { loader: 'ts', target: 'es2022' });
+let fileText = 'rumble = on\n', failWrite = false;
+const writes = [];
+Object.assign(context, {
+  ENVIRONMENT: {}, TEMPLATE: '', fatal: null, players: null, lastExit: null,
+  settingsText: fileText,
+  readText: async () => fileText,
+  writeFile: async (dir, name, text) => {
+    assert.equal(dir, 'save-nfsu1'); assert.equal(name, 'settings.ini');
+    if (failWrite) throw new Error('smoke write failure');
+    fileText = text; writes.push(text);
+  },
+  putKey: (text, key, value) => { assert.equal(key, 'rumble'); return { text: `rumble = ${value}\n` }; },
+  resolved: () => ({ env: { NFSU2_FF: /rumble = off/.test(fileText) ? '0' : '1' } }),
+  settings: { async refresh() { assert.equal(context.settingsText, fileText); } },
+  saves: { async refresh() {} }, showNewer() {}, async checkNewer() {},
+});
+vm.runInNewContext(`${exitCode.code}\nthis.runExit = onExit;`, context);
+async function exitWith(vibration) {
+  const s = { started: 0, input: { vibration: () => vibration }, terminate() {} };
+  context.session = s;
+  await context.runExit(s, 0);
+  assert.equal(context.starting, false);
+  assert.equal(context.session, null);
+}
+await exitWith(false);
+assert.equal(fileText, 'rumble = off\n');
+await exitWith(true);
+assert.equal(fileText, 'rumble = on\n');
+await exitWith(null);
+assert.equal(writes.length, 2);
+context.ENVIRONMENT.NFSU2_FF = '0';
+await exitWith(false);
+assert.equal(writes.length, 2);
+delete context.ENVIRONMENT.NFSU2_FF;
+failWrite = true;
+await exitWith(false);
+assert.equal(writes.length, 2);
+assert.equal(logLines.some(line => line.includes('controller vibration setting could not be saved')), true);
+console.log('Overlaid session exit smoke passed for vibration settings round-trip and write failure recovery.');

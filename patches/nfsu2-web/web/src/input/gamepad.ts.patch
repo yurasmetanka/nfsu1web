@@ -1,12 +1,20 @@
 --- a/web/src/input/gamepad.ts
 +++ b/web/src/input/gamepad.ts
-@@ -25,6 +25,18 @@
+@@ -18,14 +18,26 @@
+ // hidden page) or fall to zero.
+ import {
+   IM_OFF_PAD_NAME, IM_PAD_AXIS, IM_PAD_BUTTONS, IM_PAD_CONNECTED, IM_PAD_FAMILY, IM_PAD_GEN, IM_PAD_RUMBLE, IM_PAD_SEQ,
+-  IM_RUMBLE_SEQ, IM_RUMBLE_STRONG, IM_RUMBLE_WEAK,
++  IM_RUMBLE_SEQ, IM_RUMBLE_STRONG, IM_RUMBLE_WEAK, IM_RUMBLE_ENABLED,
+   PAD_A, PAD_AXIS_LT, PAD_AXIS_LX, PAD_AXIS_LY, PAD_AXIS_RT, PAD_AXIS_RX, PAD_AXIS_RY, PAD_B, PAD_BACK, PAD_DDOWN,
+   PAD_DLEFT, PAD_DRIGHT, PAD_DUP, PAD_HOME, PAD_LB, PAD_LS, PAD_RB, PAD_RS, PAD_START, PAD_X, PAD_Y,
+   PADF_GENERIC, PADF_NINTENDO, PADF_PLAYSTATION, PADF_XBOX,
  } from './proto';
  
  export interface PadSnapshot { connected: boolean; buttons: number; axes: number[]; family: number; name: string; index: number }
 +/** the touch controls' virtual controller (merged with a real one if any) */
 +export interface TouchPad { buttons: number; lx: number }
-+
+
 +export function withTouch(s: PadSnapshot, t: TouchPad | null): PadSnapshot {
 +  if (!t) return s;
 +  const axes = [...s.axes];
@@ -16,9 +24,10 @@
 +    family: s.connected ? s.family : PADF_XBOX, name: s.connected ? s.name : 'Touch controls', index: s.index,
 +  };
 +}
- 
++
  // standard mapping: buttons[i] -> PAD_* (6 and 7 are the analog triggers)
  const BUTTON_OF: (number | -1)[] = [PAD_A, PAD_B, PAD_X, PAD_Y, PAD_LB, PAD_RB, -1, -1, PAD_BACK, PAD_START,
+   PAD_LS, PAD_RS, PAD_DUP, PAD_DDOWN, PAD_DLEFT, PAD_DRIGHT, PAD_HOME];
 @@ -64,6 +76,9 @@
    private order: number[] = [];            // controller indices in connection order
    private active = -1;
@@ -29,17 +38,41 @@
    private f32 = new Float32Array(1);
    private i32 = new Int32Array(this.f32.buffer);
    private pressedBefore = 0;
-@@ -107,6 +122,9 @@
+@@ -75,6 +90,8 @@
+   private rumbleSent = 0;
+   private rumbleNow: [number, number] = [0, 0];
+   private rumblePad: Gamepad | null = null;
++  private vibrationState: boolean | null = null;
++  private rumbleFailed = false;
+   // views of the game's memory: dropped by dispose(), so nothing keeps an ended
+   // process's (1 GB+) shared memory reachable or writes into its mailbox
+   private h: Int32Array | null;
+@@ -98,6 +115,7 @@
+
+   /** stop for good: listeners removed, the mailbox views dropped */
+   dispose() {
++    this.vibration();
+     removeEventListener('gamepadconnected', this.onConnect);
+     removeEventListener('gamepaddisconnected', this.onDisconnect);
+     this.rumble(null);
+@@ -107,6 +125,16 @@
    /** the controller driving the pad, or null */
    current(): string | null { return this.last?.connected ? this.last.name : null; }
  
++  /** Last known in-game vibration choice, retained when the process detaches. */
++  vibration(): boolean | null {
++    const value = this.h ? Atomics.load(this.h, IM_RUMBLE_ENABLED) : 0;
++    if (value === 1 || value === 2) this.vibrationState = value === 2;
++    return this.vibrationState;
++  }
++
 +  /** the touch controls' virtual controller (null: off); published at once */
 +  setTouch(t: TouchPad | null) { this.touch = t; this.poll(); }
 +
    poll() {
      if (!this.h) return;
      const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-@@ -121,12 +139,13 @@
+@@ -121,12 +149,13 @@
        this.active = pick ?? -1;
        if (g && g.mapping !== 'standard') this.log(`[pad] ${g.id}: no standard mapping in this browser, read as if it had one`);
      }
@@ -58,3 +91,54 @@
      if (this.same(s)) return;
      this.publish(s, !this.last || this.last.connected !== s.connected || this.last.index !== s.index || this.last.name !== s.name);
      this.last = s;
+@@ -160,12 +189,19 @@
+   /** the game's motor levels onto this controller (every frame, from poll) */
+   private rumble(g: Gamepad | null) {
+     const h = this.h;
++    // getGamepads() may return a fresh snapshot object on every poll. Compare
++    // the physical device identity so effects are not restarted each frame.
++    const sameController = !!g && this.rumblePad?.index === g.index && this.rumblePad.id === g.id;
++    if (this.rumblePad && !sameController) {
++      void this.rumblePad.vibrationActuator?.reset?.().catch(() => {});
++      this.rumbleNow = [0, 0]; this.rumblePad = null;
++    }
+     const va = g?.vibrationActuator;
+     const can = !!va && typeof va.playEffect === 'function';
+     if (h && Atomics.load(h, IM_PAD_RUMBLE) !== (can ? 1 : 0)) Atomics.store(h, IM_PAD_RUMBLE, can ? 1 : 0);
+     const now = performance.now();
+     let strong = 0, weak = 0;
+-    if (h && can) {
++    if (h && can && this.vibration() !== false) {
+       const seq = Atomics.load(h, IM_RUMBLE_SEQ);
+       if (seq !== this.rumbleSeq) { this.rumbleSeq = seq; this.rumbleSeen = now; }
+       // levels the game still sends: it polls the pad every frame while it runs
+@@ -175,7 +211,7 @@
+     }
+     const [ps, pw] = this.rumbleNow, playing = ps > 0 || pw > 0;
+     if (strong < 0.02 && weak < 0.02) {
+-      if (playing || (this.rumblePad && this.rumblePad !== g)) {
++      if (playing) {
+         const p = this.rumblePad?.vibrationActuator;
+         if (p && typeof p.reset === 'function') void p.reset().catch(() => {});
+         this.rumbleNow = [0, 0]; this.rumblePad = null;
+@@ -187,8 +223,18 @@
+     const since = now - this.rumbleSent;
+     const hit = strong > ps + 0.2 || weak > pw + 0.2;
+     const moved = Math.abs(strong - ps) >= 0.05 || Math.abs(weak - pw) >= 0.05;
+-    if (playing && this.rumblePad === g && !hit && (since < 30 || (since < 60 && !moved))) return;
++    if (playing && sameController && !hit && (since < 30 || (since < 60 && !moved))) return;
+     this.rumbleSent = now; this.rumbleNow = [strong, weak]; this.rumblePad = g;
+-    void va!.playEffect('dual-rumble', { duration: 120, startDelay: 0, strongMagnitude: strong, weakMagnitude: weak }).catch(() => {});
++    const failure = (e: unknown) => {
++      if (!this.rumbleFailed) this.log(`[pad] vibration failed: ${String(e)}`);
++      this.rumbleFailed = true;
++    };
++    try {
++      void va!.playEffect('dual-rumble', { duration: 120, startDelay: 0, strongMagnitude: strong, weakMagnitude: weak })
++        .then(result => {
++          if (result === 'complete' || result === 'preempted') this.rumbleFailed = false;
++          else failure(result);
++        }).catch(failure);
++    } catch (e) { failure(e); }
+   }
+ }

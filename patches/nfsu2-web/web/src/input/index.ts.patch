@@ -23,7 +23,7 @@
  } from './proto';
  
  export interface ViewRect { x: number; y: number; w: number; h: number }
-@@ -79,6 +80,16 @@
+@@ -79,6 +80,18 @@
    /** performance.now() of the player's last key, mouse or controller input (the attach before any); null
     *  while the game's own driver writes the event ring (an input script without the page's input) */
    lastInput(): number | null;
@@ -35,12 +35,14 @@
 +  viewRoll(rad: number): void;
 +  /** performance.now() of a real controller's last button press (0: none) */
 +  padPressed(): number;
++  /** The last known in-game vibration choice, also available after detach. */
++  vibration(): boolean | null;
 +  /** characters typed with no key (a phone's keyboard), cp1252: WM_CHAR each, 8 deletes, 13 accepts */
 +  text(chars: number[]): void;
    /** diagnostic: n empty events, each timed from the page's write until the
     *  input thread has handled it (busy-waits on the main thread, max 20 ms each);
     *  returns the times in microseconds */
-@@ -88,6 +99,7 @@
+@@ -88,6 +101,7 @@
  
  /** what counts as the player's use of keyboard and mouse (lastInput) */
  const USE_EVENTS = ['keydown', 'pointerdown', 'pointermove', 'wheel'];
@@ -48,15 +50,17 @@
  
  const detectMac = () => {
    const p = (navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? '';
-@@ -107,6 +119,7 @@
+@@ -106,7 +120,9 @@
+   let layout: Map<string, string> | null = null;
    let active: boolean | null = null;
    let pads: PadPoller | null = null, synth: SynthDriver | null = null;
++  let lastVibration: boolean | null = null;
    let raf = 0, timer = 0, detached = false;
 +  const f32 = new Float32Array(1), f32Bits = new Int32Array(f32.buffer);
    // the mailbox was not ours (another writer, another layout): requests cannot reach the game
    let refused = false;
    // quit requests made before the mailbox registered: sent once it does
-@@ -115,8 +128,15 @@
+@@ -115,8 +131,15 @@
    let lastUse = performance.now();
    const onUse = () => { lastUse = performance.now(); };
  
@@ -72,7 +76,7 @@
      if (!h || !u8 || !i32) return;
      const w = Atomics.load(h, IM_EV_W), r = Atomics.load(h, IM_EV_R);
      if (((w - r) >>> 0) >= INPUT_EV_N) { Atomics.add(h, IM_EV_DROP, 1); dropped.n++; return; }
-@@ -148,7 +168,11 @@
+@@ -148,7 +171,11 @@
    const vkOf = (code: string, e: KeyboardEvent, vk: number) => keyVk(code, e, vk, layout);
    const charsOf = (code: string, e: KeyboardEvent) => keyChars(code, e, mac, layout);
    function onKeyDown(e: KeyboardEvent) {
@@ -85,7 +89,7 @@
      if (isMeta(e.code) || e.key === 'Meta') {
        if (!e.repeat) push(IEV_RELEASE_ALL, 0, 0, 0, [], 0, IREASON_META);
        return;
-@@ -158,12 +182,24 @@
+@@ -158,12 +185,24 @@
        if (mac && e.code === 'KeyF' && !e.repeat) { e.preventDefault(); if (opts.toggleFullscreen) opts.toggleFullscreen(); else void api.toggleFullscreen(); }
        return;
      }
@@ -113,7 +117,7 @@
    }
    function onKeyUp(e: KeyboardEvent) {
      // every release goes to the game, even one aimed at the page's own UI:
-@@ -171,11 +207,18 @@
+@@ -171,11 +210,18 @@
      // ignores releases of keys the game does not hold)
      if (detached) return;
      if (isMeta(e.code) || e.key === 'Meta') return;
@@ -137,7 +141,7 @@
    }
  
    // ---- mouse -------------------------------------------------------------------
-@@ -196,13 +239,15 @@
+@@ -196,13 +242,15 @@
      buttons = now;
    }
    function onPointerMove(e: PointerEvent) {
@@ -155,7 +159,7 @@
      try { element.setPointerCapture(e.pointerId); } catch { /* a synthetic pointer */ }
      const [x, y] = pos(e);
      push(IEV_MOUSE_MOVE, 0, 0, flagsOf(e), [], x, y);
-@@ -211,9 +256,31 @@
+@@ -211,10 +259,32 @@
      e.preventDefault();
    }
    function onPointerUp(e: PointerEvent) {
@@ -164,7 +168,7 @@
 +    if (e.pointerType === 'touch') { onFingerUp(e); return; }
      syncButtons(e);                                        // a release is delivered even outside the image
      try { element.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
-+  }
+   }
 +
 +  // ---- touch: primary finger acts as mouse for UI clicks (car rotation disabled) ----
 +  let finger = -1;
@@ -185,10 +189,11 @@
 +    finger = -1;
 +    push(IEV_MOUSE_UP, 0, 0, flagsOf(e), [], 0);
 +    buttons &= ~1;
-   }
++  }
    function onWheel(e: WheelEvent) {
      if (detached) return;
-@@ -321,14 +388,28 @@
+     e.preventDefault();                                    // no page scroll or Ctrl+wheel zoom
+@@ -321,14 +391,30 @@
        return { 'input events': s.events, 'keys held': s.keysHeld, 'pad connected': s.pad ? 1 : 0, 'input dropped': s.dropped };
      },
      lastInput() { return refused ? null : lastUse; },
@@ -199,6 +204,7 @@
 +    touchPad(t) { pads?.setTouch(t); },
 +    viewRoll(rad) { if (h && !detached) { f32[0] = rad; Atomics.store(h, IM_VIEW_ROLL, f32Bits[0]); } },
 +    padPressed() { return pads?.lastPress ?? 0; },
++    vibration() { return pads?.vibration() ?? lastVibration; },
 +    text(chars) {
 +      if (detached) return;
 +      for (let i = 0; i < chars.length; i += 3) push(IEV_TEXT, 0, 0, 0, chars.slice(i, i + 3));
@@ -210,6 +216,7 @@
 +      api.viewRoll(0);
        if (h) Atomics.compareExchange(h, IM_ATTACHED, 1, 0);   // only our own claim (2 = the C ns* driver)
        detached = true; quitPending = 0; cancelAnimationFrame(raf); clearInterval(timer);
++      lastVibration = pads?.vibration() ?? lastVibration;
        pads?.dispose(); pads = null; synth = null;
        h = null; u8 = null; i32 = null; synF32 = null;     // no view of the old process's memory stays reachable
 +      removeEventListener('nfsu1-keyboard-change', onKeyboardChange);
@@ -217,7 +224,7 @@
        kbTarget.removeEventListener('keydown', onKeyDown as EventListener, { capture: true });
        kbTarget.removeEventListener('keyup', onKeyUp as EventListener, { capture: true });
        for (const [t, f] of listeners) element.removeEventListener(t, f);
-@@ -340,6 +421,10 @@
+@@ -340,6 +426,10 @@
      },
    };
  

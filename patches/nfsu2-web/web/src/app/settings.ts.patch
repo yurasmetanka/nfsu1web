@@ -59,7 +59,13 @@
  
  # ---- Display -------------------------------------------------------------
  
-@@ -349,7 +365,7 @@
+@@ -271,3 +287,4 @@
+ #gamepad_trigger_click = 0.97
+-# A, B and View also send Enter, Escape and Q in the menus.  [NFSU2_PAD_FE_KEYS]
++# A/B also send Enter/Escape while the game's text editor is open.
++# [NFSU2_PAD_FE_KEYS]
+ #gamepad_menu_keys = on
+@@ -349,7 +366,7 @@
  // set the autotest "quit" command and the forced-quit path would only raise
  // a flag nobody reads (autotest.c do_quit, lifecycle.c leave).
  export const APP_DEFAULTS: Readonly<Record<string, string>> = {
@@ -68,7 +74,7 @@
    NFSU2_READONLY_DATA: '1',
    // the browser's: play in the window unless settings.ini asks for full screen
    NFSFULL: '0',
-@@ -361,7 +377,7 @@
+@@ -361,7 +378,7 @@
    // for the log players send after a crash: a line per front-end screen change, and every 3600 frames (a minute
    // at 60 fps) a [status] line with the guest heap, address space and frame times (runtime/autotest.c), but not
    // the sound's own status every 5 s that NFSU2_STATUS_EVERY also turns on (runtime/web/audio_web.c)

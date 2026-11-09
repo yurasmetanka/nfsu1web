@@ -256,10 +256,21 @@
      case IEV_MOUSE_DOWN: mouse_button(e->a, 1, e->flags); break;
      case IEV_MOUSE_UP:   mouse_button(e->a, 0, e->flags); break;
      case IEV_WHEEL:      mouse_wheel(e); break;
-@@ -913,6 +1019,17 @@
+@@ -885,6 +991,9 @@
+     return v >= 1.f ? 1.f : (v - dz) / (1.f - dz);
+ }
+ int gamepad_read(PadState *s){
++    extern int nfsu1_controller_vibration(void);
++    int vibration = nfsu1_controller_vibration();
++    atomic_store_explicit(&MH(IM_RUMBLE_ENABLED), (uint32_t)(vibration + 1), memory_order_relaxed);
+     static float dz = -1.f, tdz = -1.f;
+     if (dz < 0.f){ dz = envf("NFSU2_PAD_DEADZONE", 0.08f, 0.f, 0.9f);
+                    tdz = envf("NFSU2_PAD_TRIGGER_DEADZONE", 0.02f, 0.f, 0.9f); }
+@@ -912,6 +1021,17 @@
+     atomic_store_explicit(&MH(IM_RUMBLE_STRONG), s, memory_order_relaxed);
      atomic_store_explicit(&MH(IM_RUMBLE_WEAK), w, memory_order_relaxed);
      atomic_fetch_add_explicit(&MH(IM_RUMBLE_SEQ), 1u, memory_order_release);
- }
++}
 +float input_view_roll(void){
 +    static long frame = -1; static float roll = 0.f;
 +    long f = metal_frames();
@@ -270,7 +281,6 @@
 +    if (!isfinite(roll)) roll = 0.f;
 +    if (roll > 1.5f) roll = 1.5f; else if (roll < -1.5f) roll = -1.5f;
 +    return roll;
-+}
+ }
  void gamepad_synth_connect(int on){
      pthread_mutex_lock(&g_pad_mx);
-     if (on != g_syn.connected){

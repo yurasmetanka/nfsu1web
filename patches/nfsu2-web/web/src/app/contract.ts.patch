@@ -8,7 +8,7 @@
  
  /** Given to every subsystem. */
  export interface CommonOptions {
-@@ -81,6 +82,16 @@
+@@ -81,6 +82,18 @@
    /** performance.now() of the player's last key, mouse or controller input; null: the page cannot tell
     *  (the game's own driver plays an input script) */
    lastInput?(): number | null;
@@ -20,6 +20,8 @@
 +  viewRoll?(rad: number): void;
 +  /** performance.now() of a real controller's last button press (0: none) */
 +  padPressed?(): number;
++  /** The last known in-game vibration choice, retained after detach. */
++  vibration?(): boolean | null;
 +  /** characters typed with no key (a phone's keyboard), cp1252: WM_CHAR each, 8 deletes, 13 accepts */
 +  text?(chars: number[]): void;
  }
