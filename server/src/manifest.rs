@@ -2,11 +2,12 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::paths::relative_posix;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestEntry {
     pub p: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -17,7 +18,8 @@ pub struct ManifestEntry {
     pub m: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub files: Vec<ManifestEntry>,
     #[serde(rename = "dataBase", skip_serializing_if = "Option::is_none")]

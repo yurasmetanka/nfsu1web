@@ -64,6 +64,12 @@ async fn dispatch(
                 "module changed; reload game.json",
             ));
         }
+        let Some(local) = cfg.local_assets() else {
+            return Ok(asset_redirect(&format!(
+                "{}game.wasm",
+                cfg.asset_base.as_ref().unwrap()
+            )));
+        };
         if !query.v.is_empty() {
             if !cfg.wasm_stamp_matches() {
                 return Err(RequestError::new(
@@ -72,18 +78,18 @@ async fn dispatch(
                 ));
             }
             return send_file(
-                &cfg.wasm,
+                &local.wasm,
                 "application/wasm",
                 send_body,
                 true,
                 "private, max-age=31536000, immutable",
-                Some(&cfg.module_stamp),
+                Some(&local.module_stamp),
                 headers,
             )
             .await;
         }
         return send_file(
-            &cfg.wasm,
+            &local.wasm,
             "application/wasm",
             send_body,
             true,
@@ -113,11 +119,14 @@ async fn dispatch(
         } else {
             decoded_parts(&format!("/{suffix}"))?
         };
+        let Some(local) = cfg.local_assets() else {
+            return Ok(asset_redirect(&cfg.remote_data_url(&parts)?));
+        };
         let key = parts.join("/").to_ascii_lowercase();
-        if let Some(file) = cfg
+        if let Some(file) = local
             .font_files
             .get(&key)
-            .or_else(|| cfg.online_files.get(&key))
+            .or_else(|| local.online_files.get(&key))
         {
             let mime = mime_for(&file.path);
             return send_file(
@@ -131,7 +140,7 @@ async fn dispatch(
             )
             .await;
         }
-        let target = resolve_under(&cfg.data, &parts)?;
+        let target = resolve_under(&local.data, &parts)?;
         let mime = mime_for(&target);
         return send_file(&target, mime, send_body, true, "no-store", None, headers).await;
     }
@@ -155,6 +164,17 @@ async fn dispatch(
     }
     let mime = mime_for(&target);
     send_file(&target, mime, send_body, false, "no-store", None, headers).await
+}
+
+fn asset_redirect(location: &str) -> Response {
+    let mut response = Response::builder()
+        .status(StatusCode::TEMPORARY_REDIRECT)
+        .header(header::LOCATION, location)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::empty())
+        .unwrap();
+    isolation_headers(response.headers_mut());
+    response
 }
 
 #[derive(Default, Deserialize)]

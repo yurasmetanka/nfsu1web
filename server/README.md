@@ -18,6 +18,39 @@ overlay). `NFSU2_ONLINE` and `NFSU2_ROAM` stay off — no SPEED2 lobby/roam host
 `start.sh` selects `work/mods/online-data/` automatically after a build.
 Source game files remain unchanged.
 
+## Remote assets
+
+An optional runtime descriptor lets the server use an immutable HTTPS asset
+release without retaining Wasm, game data, or overlays on the server. Export it
+locally using the matching build and overlays:
+
+```sh
+./server/target/release/nfsu1-server \
+  --asset-base https://assets.example/releases/RELEASE/ \
+  --online-data work/mods/online-data --hd-fonts work/mods/hd-fonts \
+  --export-runtime out/runtime.json
+```
+
+Omit overlay arguments when those overlays are not part of the asset release.
+Export validates the local files and preserves the effective manifest, including
+empty directories and overlay cache timestamps. It writes versioned JSON with
+`version`, `assetBase`, `game`, and `manifest` fields, then exits without binding.
+
+Deploy only the built frontend and descriptor alongside the server:
+
+```sh
+nfsu1-server --dist /app/dist --remote-runtime /app/runtime.json --check
+nfsu1-server --dist /app/dist --remote-runtime /app/runtime.json \
+  --public --host 0.0.0.0
+```
+
+Remote mode reads no local game assets and makes no startup network requests.
+The descriptor must name the same release that was uploaded; deployment must
+verify its CDN URLs before activating it. `/game.json` and `/data-manifest`
+retain their existing shape. `/game.wasm` and manifest-listed `/data/*` paths
+redirect to the asset release; stale Wasm hashes still return HTTP 409. The
+frontend, metadata, and Online relay continue to be served by this process.
+
 ## Online lobby
 
 The local lobby implements login, rooms, private messages, challenge invites,

@@ -51,6 +51,14 @@ struct Args {
     #[arg(long)]
     asset_base: Option<String>,
 
+    /// Export validated remote runtime metadata without starting the server
+    #[arg(long, requires = "asset_base", conflicts_with = "remote_runtime")]
+    export_runtime: Option<PathBuf>,
+
+    /// Serve an exported runtime descriptor without local Wasm or game data
+    #[arg(long, conflicts_with_all = ["export_runtime", "asset_base", "hd_fonts", "online_data", "wasm", "metadata", "data"])]
+    remote_runtime: Option<PathBuf>,
+
     /// Bind address. Loopback by default.
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
@@ -109,16 +117,21 @@ async fn main() -> ExitCode {
     let hd_fonts = args.hd_fonts.map(|p| resolve_path(&cwd, &p));
     let online_data = args.online_data.map(|p| resolve_path(&cwd, &p));
 
-    let config = match config::Config::load(
-        dist,
-        wasm,
-        metadata,
-        data,
-        hd_fonts,
-        online_data,
-        args.asset_base,
-        /* strict_data */ args.check || !args.public,
-    ) {
+    let loaded = if let Some(descriptor) = args.remote_runtime.as_ref() {
+        config::Config::load_remote(dist, &resolve_path(&cwd, descriptor))
+    } else {
+        config::Config::load(
+            dist,
+            wasm,
+            metadata,
+            data,
+            hd_fonts,
+            online_data,
+            args.asset_base,
+            /* strict_data */ args.check || args.export_runtime.is_some() || !args.public,
+        )
+    };
+    let config = match loaded {
         Ok(c) => c,
         Err(err) => {
             for line in err.lines() {
@@ -128,13 +141,25 @@ async fn main() -> ExitCode {
         }
     };
 
-    if args.check {
-        println!("Local server inputs are ready.");
+    if let Some(destination) = args.export_runtime {
+        let destination = resolve_path(&cwd, &destination);
+        if let Err(error) = config.export_runtime(&destination) {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+        println!("Exported remote runtime: {}", destination.display());
         return ExitCode::SUCCESS;
     }
 
-    let fonts = !config.font_files.is_empty();
-    let online_data = !config.online_files.is_empty();
+    if args.check {
+        println!("Server inputs are ready.");
+        return ExitCode::SUCCESS;
+    }
+
+    let local = config.local_assets();
+    let fonts = local.is_some_and(|assets| !assets.font_files.is_empty());
+    let online_data = local.is_some_and(|assets| !assets.online_files.is_empty());
+    let remote = local.is_none();
     let lan = LanSwitch::new(usize::from(args.max_players));
     let state = AppState {
         config: Arc::new(config),
@@ -176,7 +201,9 @@ async fn main() -> ExitCode {
         "Serving NFSU1 build at http://{}/ (Ctrl-C to stop)",
         display_url(&bound.ip().to_string(), bound.port())
     );
-    if fonts {
+    if remote {
+        println!("Game assets are served from the remote runtime release.");
+    } else if fonts {
         println!("HD fonts enabled (local overlay; gauges unchanged).");
     } else {
         println!("Font assets: stock (no --hd-fonts overlay selected).");
@@ -207,4 +234,33 @@ fn display_url(host: &str, port: u16) -> String {
         host
     };
     format!("{host}:{port}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_flags_require_an_unambiguous_asset_source() {
+        assert!(
+            Args::try_parse_from(["server", "--remote-runtime", "runtime.json", "--check"]).is_ok()
+        );
+        assert!(Args::try_parse_from([
+            "server",
+            "--remote-runtime",
+            "runtime.json",
+            "--wasm",
+            "local.wasm"
+        ])
+        .is_err());
+        assert!(Args::try_parse_from(["server", "--export-runtime", "runtime.json"]).is_err());
+        assert!(Args::try_parse_from([
+            "server",
+            "--export-runtime",
+            "runtime.json",
+            "--asset-base",
+            "https://assets.example/release/"
+        ])
+        .is_ok());
+    }
 }
