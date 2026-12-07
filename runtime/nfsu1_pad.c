@@ -22,12 +22,15 @@
  * So for our pad the defaults bind the triggers as separate pedals instead
  * (sign 1: 0 at rest, 254 fully pressed), and a channel restored from a
  * profile with exactly the broken default gets the same repair.  Bindings
- * the player changed are left alone.  NFSU2_PAD=0 leaves the game as is
+ * the player changed are left alone.  A channel restored from a profile
+ * also gets the default menu bindings, which the profile does not hold
+ * (see default_fe_table).  NFSU2_PAD=0 leaves the game as is
  * (the pad does not exist then).
  * No translated game instructions are included. */
 #include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 uint32_t call_guest(CPU *c, uint32_t fn, int nargs, const uint32_t *args);
 uint32_t com_scratch(uint32_t n);
@@ -82,10 +85,38 @@ void __wrap_sub_004060a0(CPU *c){
     if (pad_channel(c, ch)) separate_pedals(ch, "defaults");
 }
 
+/* A restored channel has no menu bindings: 0x41cda0 restores the axes,
+ * the pedal mode and the in-game table at +0x18, but only the defaults
+ * fill the front-end table at +0x98 (buttons and POV directions -> menu
+ * actions).  So once a profile holds the pad's bindings, the pad drives
+ * races but not the menus.  Give such a channel the default menu table and
+ * keep everything that was restored. */
+#define TBL_GAME 0x018u
+#define TBL_FE   0x098u
+#define AXES     0x244u       /* +0x244 .. +0x26b: axes, signs, flags */
+static int fe_table_empty(uint32_t ch){
+    for (uint32_t i = 0; i < 32u; i++) if (MR32(ch + TBL_FE + 4u * i)) return 0;
+    return 1;
+}
+static void default_fe_table(CPU *c, uint32_t ch){
+    uint8_t game[0x80], axes[0x28];
+    memcpy(game, g_mem + ch + TBL_GAME, sizeof game);
+    memcpy(axes, g_mem + ch + AXES, sizeof axes);
+    uint32_t args[1] = { ch };
+    call_guest(c, 0x004060a0u, 1, args);                 /* fills both tables and the axes */
+    memcpy(g_mem + ch + TBL_GAME, game, sizeof game);
+    memcpy(g_mem + ch + AXES, axes, sizeof axes);
+    if (pad_log()) fprintf(stderr, "[pad] nfsu1: default menu bindings on channel 0x%08x (saved bindings had none)\n", ch);
+}
+
 extern void __real_sub_004063a0(CPU *);
 void __wrap_sub_004063a0(CPU *c){
     uint32_t ch = c->edi;
     __real_sub_004063a0(c);
-    if (ch && mem_is_committed(ch + 0x26bu) && broken_default(ch) && pad_channel(c, ch))
-        separate_pedals(ch, "saved bindings");
+    if (!ch || !mem_is_committed(ch) || !mem_is_committed(ch + 0x26bu)) return;
+    int empty = fe_table_empty(ch), broken = broken_default(ch);
+    if ((empty || broken) && pad_channel(c, ch)){
+        if (empty) default_fe_table(c, ch);
+        if (broken) separate_pedals(ch, "saved bindings");
+    }
 }
