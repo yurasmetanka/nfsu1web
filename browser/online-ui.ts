@@ -1,5 +1,5 @@
 import { listProfiles } from './savefs';
-import { readIdentity } from './online';
+import { identityResetOffered, readIdentity, RESET_IDENTITY_HINT } from './online';
 
 const modes = ['Overall', 'Circuit', 'Sprint', 'Drag', 'Drift'];
 
@@ -71,6 +71,7 @@ export function mountOnlinePanel(saveDir: string): void {
       const identity = await readIdentity(saveDir, profile);
       if (generation !== personalGeneration) return;
       if (!identity) { stats.textContent = 'Enter Online in the game to start recording results.'; return; }
+      if (identityResetOffered(saveDir, profile)) { stats.textContent = RESET_IDENTITY_HINT; return; }
       const [summary, bests] = await Promise.all([api('stats', identity.credential), api('records', identity.credential)]);
       if (generation !== personalGeneration) return;
       stats.textContent = `${identity.name}: ${summary.races} races · ${summary.wins} wins · ${summary.losses} losses · ${summary.dnfs} DNFs`;

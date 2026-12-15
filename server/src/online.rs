@@ -1443,8 +1443,13 @@ impl OnlineHost {
         for (offset, player) in entries.iter().enumerate() {
             let rank = start as usize + offset + 1;
             let s = format!(
-                "S={lead}{rank:x},{:x},{:x},{:x},0,0,0",
-                player.wins, player.losses, player.dnfs
+                "S={lead}{rank:x},{:x},{:x},{:x},{:x},{:x},{:x}",
+                player.wins,
+                player.losses,
+                player.dnfs,
+                player.rep,
+                player.opponent_rep,
+                player.opponent_rating
             );
             out.push(tcp_data(
                 key.peer,
@@ -1484,25 +1489,29 @@ impl OnlineHost {
     }
 
     /// 35 hex fields: overall/circuit/sprint/drag/drift × (Rating, Wins,
-    /// Loses, Disc, REP, OppsREP, OppsRating). Rating is the leaderboard
-    /// position (0 when unranked); REP and opponent averages are not modelled.
+    /// Loses, Disc, REP, OppsREP, OppsRating); see `ratings.rs`.
     fn stat_csv(store: &Store, player_id: i64) -> String {
         (0..=4)
-            .map(|mode| match (store.stats(player_id, mode), store.rating(player_id, mode)) {
-                (Ok(s), Ok(rating)) => format!(
-                    "{:x},{:x},{:x},{:x},0,0,0",
-                    rating.unwrap_or(0),
-                    s.wins,
-                    s.losses,
-                    s.dnfs
+            .map(|mode| match store.stats(player_id, mode) {
+                Ok(s) => format!(
+                    "{:x},{:x},{:x},{:x},{:x},{:x},{:x}",
+                    s.rating, s.wins, s.losses, s.dnfs, s.rep, s.opponent_rep, s.opponent_rating
                 ),
-                (Err(error), _) | (_, Err(error)) => {
+                Err(error) => {
                     eprintln!("[online] stats for {player_id}: {error}");
                     "0,0,0,0,0,0,0".into()
                 }
             })
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    /// A result moves everyone's leaderboard position, not only the racers'.
+    pub fn refresh_all_stats(&mut self) {
+        let ids: Vec<i64> = self.identities.values().map(|p| p.id).collect();
+        for id in ids {
+            self.refresh_stats(id);
+        }
     }
 
     fn refresh_stats(&mut self, player_id: i64) {
@@ -1602,9 +1611,7 @@ impl OnlineHost {
         let results = normalize_results(race, &report.results)?;
         let outcome = store.submit_result(player.id, race.id, &results)?;
         if outcome.status == "accepted" {
-            for (id, _) in &race.players {
-                self.refresh_stats(*id);
-            }
+            self.refresh_all_stats();
         }
         Ok(outcome.status)
     }
@@ -3000,7 +3007,7 @@ mod tests {
         let snap = make_command("snap", &["INDEX=2", "CHAN=0", "START=0", "RANGE=100"]);
         let rows = send(&mut host, B, &snap);
         let row = reply_fields(&rows, B, "+snp").unwrap();
-        assert_eq!((row["N"].as_str(), row["S"].as_str()), ("Alpha", ",,,,,,,1,1,0,0,0,0,0"));
+        assert_eq!((row["N"].as_str(), row["S"].as_str()), ("Alpha", ",,,,,,,1,1,0,0,3f8,3e8,2"));
 
         // Index 6 is the Market Street (1001) circuit board: best lap in ms.
         let snap = make_command("snap", &["INDEX=6", "CHAN=0", "START=0", "RANGE=10"]);

@@ -21,7 +21,9 @@ use tokio::sync::{mpsc, watch, Mutex, Semaphore};
 use tokio::time::timeout;
 
 use crate::handlers::AppState;
+use crate::lobby_thread::LobbyThread;
 use crate::online::{self, OnlineHost, ONLINE_VIP};
+use crate::store::Store;
 
 const NET: u32 = u32::from_be_bytes([10, 77, 0, 0]);
 const MASK_STR: &str = "255.255.248.0";
@@ -86,7 +88,7 @@ impl Budget {
 #[derive(Clone)]
 pub struct LanSwitch {
     inner: Arc<Mutex<SwitchInner>>,
-    online: Arc<Mutex<OnlineHost>>,
+    online: LobbyThread,
     next_id: Arc<AtomicU64>,
     connections: Arc<Semaphore>,
     max_players: usize,
@@ -151,7 +153,7 @@ impl LanSwitch {
     ) -> Self {
         let switch = Self {
             inner: Arc::new(Mutex::new(SwitchInner::new())),
-            online: Arc::new(Mutex::new(host)),
+            online: LobbyThread::spawn(host).expect("cannot start the Online lobby thread"),
             next_id: Arc::new(AtomicU64::new(0)),
             connections: Arc::new(Semaphore::new(max_players + 32)),
             max_players,
@@ -162,7 +164,12 @@ impl LanSwitch {
     }
 
     pub async fn online_presence(&self) -> Value {
-        self.online.lock().await.presence()
+        self.online.call(|host| host.presence()).await.unwrap_or(Value::Null)
+    }
+
+    /// Admin changes (bans, invalidated races) move leaderboard positions.
+    pub async fn refresh_online_stats(&self) {
+        self.online.call(|host| host.refresh_all_stats()).await;
     }
 
     pub async fn kick(&self, player_id: i64) {
@@ -180,10 +187,11 @@ impl LanSwitch {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;
-                let replies = {
-                    let mut online = switch.online.lock().await;
-                    online.keepalive_pings()
-                };
+                let replies = switch
+                    .online
+                    .call(|host| host.keepalive_pings())
+                    .await
+                    .unwrap_or_default();
                 deliver_online_replies(&switch, &replies).await;
             }
         });
@@ -364,11 +372,21 @@ async fn peer_task(socket: WebSocket, switch: LanSwitch, client: std::net::IpAdd
                 match t {
                     "identity" => {
                         let result = bind_identity(&switch, id, client, &v).await;
+                        // Echo the client's attempt number so it can ignore a
+                        // late reply to an attempt it already gave up on.
+                        let seq = v.get("seq").and_then(Value::as_u64);
                         let reply = match result {
-                            Ok(player) => {
-                                json!({"t":"identity","player_id":player.id,"name":player.name})
+                            Ok(player) => json!({
+                                "t":"identity","seq":seq,"player_id":player.id,"name":player.name
+                            }),
+                            Err(failure) => {
+                                // A failed re-identify must not leave the
+                                // socket signed in as its previous player.
+                                unbind_identity(&switch, id).await;
+                                json!({
+                                    "t":"identity","seq":seq,"error":failure.message,"code":failure.code
+                                })
                             }
-                            Err(error) => json!({"t":"identity","error":error}),
                         };
                         tx.send(Message::Text(reply.to_string().into()));
                     }
@@ -504,14 +522,64 @@ async fn detach(switch: &LanSwitch, id: u64) {
     };
     let (gone, player_id) = gone;
     if let (Some(store), Some(player_id)) = (&switch.store, player_id) {
-        if let Err(error) = store.presence(player_id, &gone.to_string(), "offline") {
-            eprintln!("[online] presence offline: {error}");
-        }
+        set_presence(store, player_id, gone, "offline").await;
     }
-    let replies = switch.online.lock().await.disconnect_peer(gone);
+    let replies = switch
+        .online
+        .call(move |host| host.disconnect_peer(gone))
+        .await
+        .unwrap_or_default();
     deliver_online_replies(switch, &replies).await;
     switch.inner.lock().await.by_vip.remove(&gone);
     broadcast_delta(switch, Vec::new(), vec![gone], None).await;
+}
+
+/// Why `/lan` identity failed; `code` matches the HTTP API's error codes.
+struct IdentityFailure {
+    message: String,
+    code: Option<&'static str>,
+}
+
+impl From<&str> for IdentityFailure {
+    fn from(message: &str) -> Self {
+        Self { message: message.into(), code: None }
+    }
+}
+
+impl From<crate::store::StoreError> for IdentityFailure {
+    fn from(error: crate::store::StoreError) -> Self {
+        eprintln!("[online] identity: {error}");
+        Self { message: "The online service is unavailable; try again later".into(), code: Some("unavailable") }
+    }
+}
+
+async fn unbind_identity(switch: &LanSwitch, id: u64) {
+    let bound = {
+        let mut g = switch.inner.lock().await;
+        g.peers.get_mut(&id).and_then(|peer| peer.player_id.take().map(|player| (player, peer.vip)))
+    };
+    let Some((player, vip)) = bound else { return };
+    let replies = switch
+        .online
+        .call(move |host| host.disconnect_peer(vip))
+        .await
+        .unwrap_or_default();
+    deliver_online_replies(switch, &replies).await;
+    if let Some(store) = &switch.store {
+        set_presence(store, player, vip, "offline").await;
+    }
+}
+
+/// Presence is advisory, so failures are logged rather than returned.
+async fn set_presence(store: &Arc<Store>, player: i64, vip: u32, state: &'static str) {
+    let store = store.clone();
+    let result =
+        tokio::task::spawn_blocking(move || store.presence(player, &vip.to_string(), state)).await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("[online] presence {state}: {error}"),
+        Err(_) => eprintln!("[online] presence {state}: task failed"),
+    }
 }
 
 async fn bind_identity(
@@ -519,7 +587,7 @@ async fn bind_identity(
     id: u64,
     client: std::net::IpAddr,
     value: &Value,
-) -> Result<crate::store::Player, String> {
+) -> Result<crate::store::Player, IdentityFailure> {
     let store = switch
         .store
         .as_ref()
@@ -528,8 +596,13 @@ async fn bind_identity(
         .get("credential")
         .and_then(Value::as_str)
         .ok_or("Missing credential")?;
-    let player =
-        crate::throttle::login_player(store, client, token).map_err(|e| e.message())?;
+    let player = {
+        let (store, token) = (store.clone(), token.to_owned());
+        tokio::task::spawn_blocking(move || crate::throttle::login_player(&store, client, &token))
+            .await
+            .map_err(|_| IdentityFailure::from("The online service is unavailable; try again later"))?
+            .map_err(|e| IdentityFailure { message: e.message(), code: Some(e.code()) })?
+    };
     let vip = {
         let mut g = switch.inner.lock().await;
         if g.peers
@@ -543,21 +616,20 @@ async fn bind_identity(
         peer.name = player.name.clone();
         peer.vip
     };
-    store.presence(player.id, &vip.to_string(), "lobby")?;
+    set_presence(store, player.id, vip, "lobby").await;
+    let bound = player.clone();
     let replies = switch
         .online
-        .lock()
+        .call(move |host| host.bind_identity(vip, bound))
         .await
-        .bind_identity(vip, player.clone());
+        .unwrap_or_default();
     // `detach` removes the peer before releasing its Online state. If it ran
     // while this bind was in flight, undo the bind so the address does not
     // keep a closed connection's identity.
     if !switch.inner.lock().await.peers.contains_key(&id) {
-        switch.online.lock().await.disconnect_peer(vip);
-        if let Err(error) = store.presence(player.id, &vip.to_string(), "offline") {
-            eprintln!("[online] presence offline: {error}");
-        }
-        return Err("Connection closed".into());
+        switch.online.call(move |host| host.disconnect_peer(vip)).await;
+        set_presence(store, player.id, vip, "offline").await;
+        return Err(IdentityFailure::from("Connection closed"));
     }
     deliver_online_replies(switch, &replies).await;
     broadcast_delta(
@@ -652,10 +724,11 @@ async fn route_frame(
     }
 
     if dst == ONLINE_VIP {
-        let replies = {
-            let mut online = switch.online.lock().await;
-            online.on_frame(&frame)
-        };
+        let replies = switch
+            .online
+            .call(move |host| host.on_frame(&frame))
+            .await
+            .unwrap_or_default();
         if !budget.take(replies.iter().map(Vec::len).sum()) {
             return false;
         }

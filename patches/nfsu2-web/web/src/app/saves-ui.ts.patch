@@ -19,7 +19,7 @@
  import { downloadBlob, stamp } from './logs';
  import { fmtBytes } from './checks';
  import { resolveEnv } from './settings';
-+import { ensureIdentity, identityPath, ONLINE_DIRECTORY, readIdentity, renameOnline } from './online';
++import { ensureIdentity, identityPath, identityResetOffered, onIdentityStateChange, ONLINE_DIRECTORY, readIdentity, renameOnline, resetIdentity } from './online';
 +import { mountOnlinePanel } from './online-ui';
  import { gameDataKept, type DownloadState, type DownloadStatus, type Predownload } from './predownload';
  
@@ -126,15 +126,16 @@
    const names = new Set(r.profiles.map(lower));
    const written = new Set(r.entries.map(e => e.path.split('/')[1]));
    const old = new Set<string>();
-@@ -209,6 +263,7 @@
+@@ -209,6 +263,8 @@
  export class SavesPanel {
    /** root: the Saves section; dataPanel: Game data on this PC */
    constructor(private root: HTMLElement, private dataPanel: HTMLElement, private deps: SavesDeps) {
 +    mountOnlinePanel(deps.saveDir);
++    onIdentityStateChange(() => { if (!this.renaming && !this.editingOnline) this.showProfiles(); });
      root.querySelector<HTMLButtonElement>('#export')!.onclick = () => void this.doExport();
      const inp = root.querySelector<HTMLInputElement>('#import')!;
      inp.onchange = () => { const f = inp.files?.[0]; inp.value = ''; if (f) void this.doImport(f); };
-@@ -225,6 +280,7 @@
+@@ -225,6 +281,7 @@
    private counted = 0;                     // the latest count wins (one may start while the data is deleted)
    private shownState: DownloadState = 'idle';
    private profiles: Profile[] = [];
@@ -142,7 +143,7 @@
    /** the profile whose name is being edited; focusName: whose Rename button gets the focus when the list is shown */
    private renaming: string | null = null;
    private focusName: string | null = null;
-@@ -241,8 +297,9 @@
+@@ -241,8 +298,9 @@
      this.profiles = await listProfiles(this.deps.saveDir, files);
      const busy = this.deps.busy();
      // a name being typed stays as it is (the list is shown again when the edit ends)
@@ -154,7 +155,7 @@
      this.root.querySelector<HTMLLabelElement>('.file-btn')!.toggleAttribute('aria-disabled', busy);
      this.root.querySelector<HTMLInputElement>('#import')!.disabled = busy;
      this.dataPanel.querySelector<HTMLButtonElement>('#clear-cache')!.disabled = busy;
-@@ -303,12 +360,13 @@
+@@ -303,12 +361,13 @@
  
    /** The profiles, each with its Rename button, or the name being edited. */
    private showProfiles() {
@@ -169,7 +170,7 @@
        ul.append(li);
      }
      for (const p of this.profiles) {
-@@ -324,12 +382,17 @@
+@@ -324,12 +383,25 @@
        }
        const n = document.createElement('span'); n.className = 'name'; n.textContent = p.name;
        const m = document.createElement('span'); m.className = 'meta';
@@ -183,17 +184,25 @@
 +        ? `saved ${new Date(p.mtime).toLocaleString()}, ${fmtBytes(p.size)}`
 +        : 'listed in Profiles.usr; no profile files found yet';
 +      const online = document.createElement('span'); online.className = 'meta'; online.textContent = 'Online name assigned when you connect';
++      const unknown = identityResetOffered(this.deps.saveDir, p.name);
 +      void readIdentity(this.deps.saveDir, p.name).then(identity => {
-+        if (identity && online.isConnected) online.textContent = `Online: ${identity.name}`;
++        if (identity && online.isConnected) online.textContent = unknown ? `Online: ${identity.name} (not recognized by this server)` : `Online: ${identity.name}`;
 +      }).catch(() => { if (online.isConnected) online.textContent = 'Online identity needs a restored backup'; });
 +      const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'text-btn rename-btn';
 +      edit.textContent = 'Online name'; edit.disabled = busy;
 +      edit.onclick = () => { edit.disabled = true; void this.editOnlineName(li, p.name); };
 +      li.append(n, m, online, edit); ul.append(li);
++      // only for an account this server does not have (never for a ban)
++      if (unknown) {
++        const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'text-btn rename-btn';
++        reset.textContent = 'Reset Online identity'; reset.disabled = busy;
++        reset.onclick = () => { reset.disabled = true; void this.resetOnline(p.name); };
++        li.append(reset);
++      }
      }
      this.focusName = null;
      if (focus) { focus.focus(); if (focus instanceof HTMLInputElement) focus.select(); }
-@@ -356,6 +419,37 @@
+@@ -356,6 +428,51 @@
      return { form, input };
    }
  
@@ -228,10 +237,24 @@
 +    };
 +  }
 +
++  private async resetOnline(profile: string): Promise<void> {
++    if (this.deps.busy()) return;
++    const ok = await this.deps.confirm('Reset Online identity?',
++      `This server no longer recognizes the Online account of ${profile}. Resetting creates a new Online account for this profile ` +
++      'the next time it connects. Results recorded under the old account stay with it.', 'Reset Online identity', true);
++    if (ok && !this.deps.busy()) {
++      try {
++        await this.write(resetIdentity(this.deps.saveDir, profile));
++        this.msg(`${profile} gets a new Online account the next time it connects.`);
++      } catch (error) { this.msg(error instanceof Error ? error.message : 'Could not reset the Online identity.'); }
++    }
++    this.showProfiles();
++  }
++
    private endRename(name: string) { this.renaming = null; this.focusName = name; this.showProfiles(); }
  
    private async doRename(from: string, to: string) {
-@@ -384,7 +478,7 @@
+@@ -384,7 +501,7 @@
  
    private async doExport() {
      try {

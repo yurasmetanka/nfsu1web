@@ -1,7 +1,7 @@
 //! Same-origin online APIs. Player credentials never enter game packets or URLs.
 use crate::{
     handlers::AppState,
-    store::{Player, Store},
+    store::{Player, Store, StoreError},
     throttle::{self, Client, LoginError},
 };
 use axum::{
@@ -28,6 +28,16 @@ fn error(status: StatusCode, message: impl Into<String>) -> Error {
 fn invalid(message: impl Into<String>) -> Error {
     error(StatusCode::BAD_REQUEST, message)
 }
+/// Refused requests keep their message; faults are logged and hidden.
+fn store_error(e: StoreError) -> Error {
+    match e {
+        StoreError::Invalid(message) => invalid(message),
+        StoreError::Internal(detail) => {
+            eprintln!("[online] database: {detail}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+        }
+    }
+}
 fn bearer(headers: &HeaderMap) -> Result<&str, Error> {
     headers
         .get("authorization")
@@ -46,12 +56,13 @@ fn too_many(secs: u64) -> Error {
     )
 }
 fn login(state: &AppState, client: IpAddr, token: &str) -> Result<Player, Error> {
-    throttle::login_player(&state.store, client, token).map_err(|e| match e {
-        LoginError::Throttled(secs) => too_many(secs),
-        LoginError::Rejected(_) => error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid or restricted player credential",
-        ),
+    throttle::login_player(&state.store, client, token).map_err(|e| {
+        let status = match e {
+            LoginError::Throttled(_) => StatusCode::TOO_MANY_REQUESTS,
+            LoginError::InvalidCredential | LoginError::Restricted => StatusCode::UNAUTHORIZED,
+            LoginError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        (status, Json(json!({"error": e.message(), "code": e.code()})))
     })
 }
 fn player(state: &AppState, client: IpAddr, headers: &HeaderMap) -> Result<Player, Error> {
@@ -82,13 +93,13 @@ fn admin(state: &AppState, client: IpAddr, headers: &HeaderMap) -> Result<(), Er
 }
 async fn db<T: Send + 'static>(
     store: Arc<Store>,
-    f: impl FnOnce(&Store) -> Result<T, String> + Send + 'static,
+    f: impl FnOnce(&Store) -> crate::store::Result<T> + Send + 'static,
 ) -> Result<Json<T>, Error> {
     tokio::task::spawn_blocking(move || f(&store))
         .await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Database task failed"))?
         .map(Json)
-        .map_err(invalid)
+        .map_err(store_error)
 }
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -313,6 +324,7 @@ async fn admin_action(
     let kick = matches!(action.action.as_str(), "kick" | "ban")
         .then_some(action.player_id)
         .flatten();
+    let reranks = matches!(action.action.as_str(), "ban" | "unban" | "invalidate_race");
     let result = db(s.store, move |store| {
         store.admin_action(
             &action.action,
@@ -325,6 +337,9 @@ async fn admin_action(
     .await?;
     if let Some(id) = kick {
         s.lan.kick(id).await;
+    }
+    if reranks {
+        s.lan.refresh_online_stats().await;
     }
     Ok(result)
 }

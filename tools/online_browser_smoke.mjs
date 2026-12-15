@@ -37,6 +37,7 @@ class Directory {
 const directory = new Directory();
 const requests = [];
 const credential = 'a'.repeat(64);
+let refuse = null;                     // the next identity request fails with this {status, error, code}
 const context = vm.createContext({ console, Uint8Array, Uint32Array, Int32Array, Float64Array, DataView, ArrayBuffer,
   SharedArrayBuffer, Atomics, WebAssembly, Blob, TextEncoder, TextDecoder, DOMException, URL, AbortSignal,
   setTimeout, clearTimeout, setInterval, clearInterval, performance,
@@ -44,6 +45,7 @@ const context = vm.createContext({ console, Uint8Array, Uint32Array, Int32Array,
   navigator: { storage: { getDirectory: async () => directory } },
   fetch: async (url, options) => {
     const body = JSON.parse(options.body); requests.push({ url, body });
+    if (refuse) { const r = refuse; refuse = null; return { ok: false, status: r.status, json: async () => ({ error: r.error, code: r.code }) }; }
     return { ok: true, json: async () => ({ player_id: 7, name: 'Racer_2', ...(!body.credential ? { credential } : {}) }) };
   }, WebSocket: { OPEN: 1 },
 });
@@ -90,21 +92,55 @@ const count = requests.length;
 await assert.rejects(online.ensureIdentity('broken', 'Racer'), /invalid/);
 assert.equal(requests.length, count);
 
-const { Link } = await load('net/index.ts', '\nexport { Link };');
+// A server without this account (e.g. its database was reset) offers a reset; a ban never does.
+refuse = { status: 401, error: 'Unknown credential.', code: 'invalid_credential' };
+await assert.rejects(online.ensureIdentity('source', 'Racer'), error => error.code === 'invalid_credential' && /Reset Online identity/.test(error.message));
+assert.equal(online.identityResetOffered('source', 'Racer'), true);
+refuse = { status: 401, error: 'Banned.', code: 'restricted' };
+await assert.rejects(online.ensureIdentity('source', 'Racer'), error => error.code === 'restricted');
+assert.equal(online.identityResetOffered('source', 'Racer'), false, 'a ban must never offer a reset');
+await assert.rejects(online.resetIdentity('source', 'Racer'), /no longer recognizes/);
+refuse = { status: 401, error: 'Unknown credential.', code: 'invalid_credential' };
+await assert.rejects(online.ensureIdentity('source', 'Racer'));
+await online.resetIdentity('source', 'Racer');
+assert.equal(await online.readIdentity('source', 'Racer'), null);
+assert.equal(online.identityResetOffered('source', 'Racer'), false);
+await online.ensureIdentity('source', 'Racer');       // a new account; the smoke's transfer checks above used the old file
+assert.equal(requests.at(-1).body.credential, undefined);
+
+// Bundled on its own here, so net/index.ts has its own copy of online.ts's in-memory state.
+const { Link, identityResetOffered } = await load('net/index.ts', "\nexport { Link };\nexport { identityResetOffered } from '../app/online';");
 const memory = new WebAssembly.Memory({ initial: 128 });
 new Uint8Array(memory.buffer, 0x7588c4, 13).set(new TextEncoder().encode('Racer'));
 const messages = [];
-const ws = { readyState: 1, send: message => messages.push(JSON.parse(message)), close() {} };
+let socketClosed = false;
+const ws = { readyState: 1, send: message => messages.push(JSON.parse(message)), close() { socketClosed = true; } };
+const waitForMessage = async () => { for (let tries = 0; tries < 50 && !messages.length; tries++) await new Promise(resolve => setTimeout(resolve, 2)); };
+const refused = new Link({ memory }, { saveDir: 'source' });
+refused.ws = ws;
+assert.equal(refused.onlineGate(true), 'hold');
+await waitForMessage();
+const firstSeq = messages.shift().seq;
+refused.control({ t: 'identity', seq: firstSeq, error: 'Unknown credential.', code: 'invalid_credential' });
+assert.equal(socketClosed, false, 'a refused sign-in must keep the LAN link');
+assert.equal(identityResetOffered('source', 'Racer'), true);
+assert.equal(refused.onlineGate(true), 'drop', 'refused online traffic is dropped, not held');
+refused.control({ t: 'identity', seq: firstSeq, player_id: 7, name: 'Racer_2' });
+assert.equal(refused.onlineGate(true), 'drop', 'a late acknowledgement must not authorize');
+refused.close();
 const link = new Link({ memory }, { saveDir: 'source' });
 link.ws = ws;
-assert.equal(link.identityReady(true), false, 'online frames wait for identity');
-for (let tries = 0; tries < 50 && !messages.length; tries++) await new Promise(resolve => setTimeout(resolve, 2));
+assert.equal(link.onlineGate(true), 'hold', 'online frames wait for identity');
+await waitForMessage();
 assert.equal(messages[0].credential, credential);
-assert.equal(link.identityReady(true), false, 'HTTP success alone must not release frames');
+assert.equal(link.onlineGate(true), 'hold', 'HTTP success alone must not release frames');
 link.control({ t: 'identity', player_id: 7, name: 'Racer_2' });
-assert.equal(link.identityReady(true), true);
+assert.equal(link.onlineGate(true), 'hold', 'a reply without the attempt seq must not authorize');
+link.control({ t: 'identity', seq: messages[0].seq, player_id: 7, name: 'Racer_2' });
+assert.equal(link.onlineGate(true), 'send');
+assert.equal(identityResetOffered('source', 'Racer'), false);
 assert.equal(online.activeProfile(memory), 'Racer', 'career name must not change');
 assert.equal(new TextDecoder().decode(new Uint8Array(memory.buffer, 0x734718, 7)), 'Racer_2');
 assert.ok(!new TextDecoder().decode(new Uint8Array(memory.buffer)).includes(credential), 'secret must stay outside guest memory');
 link.close();
-console.log('Online account export/import, sharing, profile merge and authenticated-frame gate smoke passed. No browser or game was launched.');
+console.log('Online account export/import, sharing, profile merge, identity reset and authenticated-frame gate smoke passed. No browser or game was launched.');

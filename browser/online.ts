@@ -1,4 +1,4 @@
-import { readBytes, writeFile } from './savefs';
+import { readBytes, removePath, writeFile } from './savefs';
 
 export interface OnlineIdentity {
   version: 1;
@@ -11,6 +11,41 @@ export interface OnlineIdentity {
 export const ONLINE_DIRECTORY = 'nfsu1/.online/';
 export const identityPath = (profile: string) => `${ONLINE_DIRECTORY}${encodeURIComponent(profile.toLowerCase())}.json`;
 const pending = new Map<string, Promise<OnlineIdentity>>();
+const identityKey = (saveDir: string, profile: string) => `${saveDir}/${profile.toLowerCase()}`;
+
+/** A refused Online request; `code` is the server's machine-readable reason (e.g. `invalid_credential`, `restricted`, `throttled`). */
+export class OnlineError extends Error {
+  constructor(message: string, readonly code: string | undefined, readonly status: number) {
+    super(message);
+    this.name = 'OnlineError';
+  }
+}
+
+export const RESET_IDENTITY_HINT = 'This server no longer recognizes the Online account of this profile. ' +
+  'Use Reset Online identity under Saves to create a new one.';
+
+// Profiles whose last conclusive identity attempt was `invalid_credential`
+// (this server has no such account). In memory only: a reload asks again.
+const unknownAccounts = new Set<string>();
+const identityListeners = new Set<() => void>();
+function setUnknownAccount(key: string, unknown: boolean): void {
+  if (unknownAccounts.has(key) === unknown) return;
+  if (unknown) unknownAccounts.add(key); else unknownAccounts.delete(key);
+  for (const listener of identityListeners) listener();
+}
+/** The server accepted this profile's credential. */
+export function markIdentityAccepted(saveDir: string, profile: string): void { setUnknownAccount(identityKey(saveDir, profile), false); }
+/** The server refused it. Only `invalid_credential` offers a reset; a ban (`restricted`) withdraws the offer;
+ *  transient refusals (`throttled`, no code) leave the state as it was. */
+export function markIdentityRejected(saveDir: string, profile: string, code: string | undefined): void {
+  if (code === 'invalid_credential') setUnknownAccount(identityKey(saveDir, profile), true);
+  else if (code === 'restricted') setUnknownAccount(identityKey(saveDir, profile), false);
+}
+export const identityResetOffered = (saveDir: string, profile: string) => unknownAccounts.has(identityKey(saveDir, profile));
+export function onIdentityStateChange(listener: () => void): () => void {
+  identityListeners.add(listener);
+  return () => { identityListeners.delete(listener); };
+}
 
 export async function readIdentity(saveDir: string, profile: string): Promise<OnlineIdentity | null> {
   let text: string;
@@ -31,7 +66,8 @@ async function request(path: string, body: unknown, credential?: string): Promis
       ...(credential ? { Authorization: `Bearer ${credential}` } : {}) }, body: JSON.stringify(body),
   });
   const value = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof value.error === 'string' ? value.error : `Online service unavailable (${response.status}).`);
+  if (!response.ok) throw new OnlineError(typeof value.error === 'string' ? value.error : `Online service unavailable (${response.status}).`,
+    typeof value.code === 'string' ? value.code : undefined, response.status);
   return value;
 }
 
@@ -43,25 +79,40 @@ function withLock<T>(name: string, task: () => Promise<T>): Promise<T> {
 
 /** One credential per career profile; the original game save is never rewritten. */
 export function ensureIdentity(saveDir: string, profile: string): Promise<OnlineIdentity> {
-  const key = `${saveDir}/${profile.toLowerCase()}`;
+  const key = identityKey(saveDir, profile);
   const existing = pending.get(key);
   if (existing) return existing;
   // Serialize across tabs too: two tabs both finding no file would each
   // create a player, and the losing write would orphan one account.
   const job = withLock(`nfsu1-online:${key}`, async () => {
     const saved = await readIdentity(saveDir, profile);
-    const value = await request('identity', { name: profile, ...(saved ? { credential: saved.credential } : {}) });
+    let value: any;
+    try { value = await request('identity', { name: profile, ...(saved ? { credential: saved.credential } : {}) }); }
+    catch (error) {
+      if (!saved || !(error instanceof OnlineError)) throw error;
+      markIdentityRejected(saveDir, profile, error.code);
+      throw error.code === 'invalid_credential' ? new OnlineError(RESET_IDENTITY_HINT, error.code, error.status) : error;
+    }
     const identity: OnlineIdentity = { version: 1, profile, player_id: value.player_id, name: value.name,
       credential: value.credential ?? saved?.credential };
     if (!Number.isSafeInteger(identity.player_id) || typeof identity.name !== 'string' ||
         typeof identity.credential !== 'string' || !/^[0-9a-f]{64}$/.test(identity.credential))
       throw new Error('The online service returned an invalid identity.');
     await writeFile(saveDir, identityPath(profile), JSON.stringify(identity));
+    markIdentityAccepted(saveDir, profile);
     return identity;
   });
   pending.set(key, job);
   void job.finally(() => pending.delete(key)).catch(() => {});
   return job;
+}
+
+/** Forget an account this server no longer has; the next connection creates a new one. Never for a ban. */
+export async function resetIdentity(saveDir: string, profile: string): Promise<void> {
+  const key = identityKey(saveDir, profile);
+  if (!unknownAccounts.has(key)) throw new Error('Only an Online account this server no longer recognizes can be reset.');
+  await withLock(`nfsu1-online:${key}`, () => removePath(saveDir, identityPath(profile)));
+  setUnknownAccount(key, false);
 }
 
 export async function renameOnline(saveDir: string, profile: string, name: string): Promise<OnlineIdentity> {

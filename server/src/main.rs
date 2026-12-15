@@ -1,9 +1,11 @@
 mod config;
 mod handlers;
 mod lan;
+mod lobby_thread;
 mod manifest;
 mod online;
 mod paths;
+mod ratings;
 mod store;
 mod api;
 mod reporter;

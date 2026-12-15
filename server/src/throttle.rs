@@ -2,7 +2,7 @@
 //! a browser retrying one stale credential cannot lock out others behind the
 //! same address, while guessing is locked out until the window expires.
 //! Successful logins do not reset the count.
-use crate::store::{Player, Store};
+use crate::store::{Player, Store, StoreError};
 use axum::{
     extract::{ConnectInfo, FromRequestParts},
     http::{request::Parts, HeaderMap, HeaderName},
@@ -174,7 +174,12 @@ impl<S: Send + Sync> FromRequestParts<S> for Client {
 pub enum LoginError {
     /// Locked out; seconds until the window ends.
     Throttled(u64),
-    Rejected(String),
+    /// No account has this credential (for example after a database reset).
+    InvalidCredential,
+    /// The account is banned.
+    Restricted,
+    /// The database failed; details are logged.
+    Unavailable,
 }
 
 impl LoginError {
@@ -184,7 +189,19 @@ impl LoginError {
                 "Too many failed sign-in attempts; try again in {} min",
                 secs.div_ceil(60)
             ),
-            Self::Rejected(reason) => reason.clone(),
+            Self::InvalidCredential => "This server does not recognize your online account".into(),
+            Self::Restricted => "Your online account is restricted".into(),
+            Self::Unavailable => "The online service is unavailable; try again later".into(),
+        }
+    }
+
+    /// Stable code clients use to choose a recovery action.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Throttled(_) => "throttled",
+            Self::InvalidCredential => "invalid_credential",
+            Self::Restricted => "restricted",
+            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -193,11 +210,16 @@ impl LoginError {
 /// `client`. Restricted (banned) accounts are rejected without counting.
 pub fn login_player(store: &Store, client: IpAddr, token: &str) -> Result<Player, LoginError> {
     PLAYER.check(client).map_err(LoginError::Throttled)?;
-    store.authenticate(token).map_err(|reason| {
-        if reason == "invalid credential" {
+    store.authenticate(token).map_err(|error| match error {
+        StoreError::Invalid(reason) if reason == "account restricted" => LoginError::Restricted,
+        StoreError::Invalid(_) => {
             PLAYER.fail(client, token);
+            LoginError::InvalidCredential
         }
-        LoginError::Rejected(reason)
+        StoreError::Internal(detail) => {
+            eprintln!("[online] sign-in: {detail}");
+            LoginError::Unavailable
+        }
     })
 }
 

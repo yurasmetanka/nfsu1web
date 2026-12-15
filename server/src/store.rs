@@ -1,19 +1,57 @@
 //! Durable online state. Never use display names as account credentials.
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use crate::ratings::{whole, Finisher, RaceRecord, RatingTable, SCOPES};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::Duration,
 };
 
-pub type Result<T> = std::result::Result<T, String>;
+/// `Invalid` is a refused request whose message may be shown to the client;
+/// `Internal` is a database or I/O fault, logged but never shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    Invalid(String),
+    Internal(String),
+}
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(m) | Self::Internal(m) => f.write_str(m),
+        }
+    }
+}
+impl From<&str> for StoreError {
+    fn from(message: &str) -> Self {
+        Self::Invalid(message.into())
+    }
+}
+impl From<String> for StoreError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+impl From<StoreError> for String {
+    fn from(error: StoreError) -> Self {
+        error.to_string()
+    }
+}
+pub type Result<T> = std::result::Result<T, StoreError>;
 pub struct Store {
     db: Mutex<Connection>,
+    /// REP table replayed from accepted races; `None` until next needed.
+    ratings: Mutex<Option<Arc<RatingTable>>>,
+    /// Bumped whenever an accepted race appears or disappears, so a replay
+    /// that overlapped the change is not cached.
+    ratings_generation: AtomicU64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +90,18 @@ pub struct PlayerStats {
     pub dnfs: u32,
     pub total_time_ms: u64,
     pub total_score: u64,
+    /// Elo score for the mode (0 when unranked); see `ratings.rs`.
+    #[serde(default)]
+    pub rep: u32,
+    /// Leaderboard position by REP among players who are not banned; 0 when unranked.
+    #[serde(default)]
+    pub rating: u32,
+    /// Mean pre-race REP of the opponents faced.
+    #[serde(default)]
+    pub opponent_rep: u32,
+    /// Mean current Rating of the opponents faced, counting each race.
+    #[serde(default)]
+    pub opponent_rating: u32,
 }
 /// Modes: 1 Circuit, 2 Sprint, 3 Drag, 4 Drift; 0 means all modes in queries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,13 +131,39 @@ pub struct RaceOutcome {
     pub status: String,
 }
 
-/// Ranked players for mode ?1 (0 = all) at time ?2, with their leaderboard
-/// position as `rating`: most wins, then most races, then oldest account.
-const RANKING_SQL: &str = "SELECT p.id,p.name,ROW_NUMBER() OVER (ORDER BY SUM(CASE WHEN rp.position=1 AND rp.finish_status='finished' THEN 1 ELSE 0 END) DESC,COUNT(*) DESC,p.id) AS rating FROM players p JOIN race_players rp ON rp.player_id=p.id JOIN races r ON r.id=rp.race_id WHERE r.status='accepted' AND r.ranked=1 AND (?1=0 OR r.mode=?1) AND p.banned_until<=?2 GROUP BY p.id";
 const PLAYER_COLS: &str = "id,name,created_at,last_seen,banned_until,muted_until";
 const RENAME_COOLDOWN: i64 = 86400;
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn poisoned() -> StoreError {
+    StoreError::Internal("online ratings lock poisoned".into())
+}
+/// A scope's leaderboard order with the table it was computed from.
+struct Board {
+    table: Arc<RatingTable>,
+    scope: usize,
+    order: Vec<i64>,
+    positions: HashMap<i64, u32>,
+}
+impl Board {
+    fn rate(&self, stats: PlayerStats) -> PlayerStats {
+        let Some(standing) = self.table.scopes[self.scope].get(&stats.player_id) else {
+            return stats;
+        };
+        let (sum, count) = standing
+            .opponents
+            .iter()
+            .filter_map(|(id, n)| self.positions.get(id).map(|pos| (u64::from(*pos) * u64::from(*n), u64::from(*n))))
+            .fold((0, 0), |(s, c), (ps, n)| (s + ps, c + n));
+        PlayerStats {
+            rep: whole(standing.rep),
+            rating: self.positions.get(&stats.player_id).copied().unwrap_or(0),
+            opponent_rep: whole(standing.opponent_rep()),
+            opponent_rating: if count == 0 { 0 } else { (sum as f64 / count as f64).round() as u32 },
+            ..stats
+        }
+    }
+}
+fn err(e: impl std::fmt::Display) -> StoreError {
+    StoreError::Internal(e.to_string())
 }
 fn now() -> i64 {
     Utc::now().timestamp()
@@ -199,12 +275,16 @@ impl Store {
             [],
         )
         .map_err(err)?;
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self {
+            db: Mutex::new(db),
+            ratings: Mutex::new(None),
+            ratings_generation: AtomicU64::new(0),
+        })
     }
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db
             .lock()
-            .map_err(|_| "online database lock poisoned".into())
+            .map_err(|_| StoreError::Internal("online database lock poisoned".into()))
     }
     pub fn identity(&self, name: &str, credential: Option<&str>) -> Result<Identity> {
         if let Some(credential) = credential {
@@ -378,7 +458,9 @@ impl Store {
         let id = if let Some(id) = id {
             if tx
                 .execute(
-                    "UPDATE news SET title=?1,body=?2,published_at=?3,updated_at=?4 WHERE id=?5",
+                    // Editing a published item keeps its original date;
+                    // unpublishing clears it.
+                    "UPDATE news SET title=?1,body=?2,published_at=CASE WHEN ?3 IS NULL THEN NULL ELSE COALESCE(published_at,?3) END,updated_at=?4 WHERE id=?5",
                     params![title, body, published_at, now(), id],
                 )
                 .map_err(err)?
@@ -577,7 +659,7 @@ impl Store {
             return Ok(RaceOutcome { race_id, status });
         }
         if status != "pending" {
-            return Err(format!("race is {status}"));
+            return Err(format!("race is {status}").into());
         }
         if now() - started > 7200 {
             return Err("race report expired".into());
@@ -608,6 +690,9 @@ impl Store {
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
+        if outcome == "accepted" {
+            self.invalidate_ratings();
+        }
         Ok(RaceOutcome {
             race_id,
             status: outcome.into(),
@@ -655,16 +740,98 @@ impl Store {
     }
     pub fn stats(&self, player_id: i64, mode: u8) -> Result<PlayerStats> {
         let p = self.player(player_id)?;
+        let board = self.standings(mode)?;
         let db = self.lock()?;
-        aggregate_stats(&db, player_id, &p.name, mode)
+        let stats = aggregate_stats(&db, player_id, &p.name, mode)?;
+        Ok(board.rate(stats))
     }
-    /// 1-based position of the player on the mode's leaderboard, if ranked.
-    pub fn rating(&self, player_id: i64, mode: u8) -> Result<Option<u32>> {
-        let db = self.lock()?;
-        let sql = format!("SELECT rating FROM ({RANKING_SQL}) WHERE id=?3");
-        db.query_row(&sql, params![mode, now(), player_id], |r| r.get(0))
-            .optional()
-            .map_err(err)
+    /// Forget the REP table; call after a race becomes or stops being accepted.
+    fn invalidate_ratings(&self) {
+        self.ratings_generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut cached) = self.ratings.lock() {
+            *cached = None;
+        }
+    }
+    fn rating_table(&self) -> Result<Arc<RatingTable>> {
+        let generation = self.ratings_generation.load(Ordering::SeqCst);
+        if let Some(table) = self.ratings.lock().map_err(|_| poisoned())?.as_ref() {
+            return Ok(table.clone());
+        }
+        // Replay without holding the cache lock: invalidation takes the
+        // cache lock while the database lock is held.
+        let races = {
+            let db = self.lock()?;
+            let mut s = db.prepare("SELECT r.id,r.mode,rp.player_id,rp.position,rp.finish_status FROM races r JOIN race_players rp ON rp.race_id=r.id WHERE r.status='accepted' AND r.ranked=1 ORDER BY r.id,rp.position,rp.player_id").map_err(err)?;
+            let rows = s
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, u8>(1)?,
+                        Finisher {
+                            player_id: r.get(2)?,
+                            position: r.get::<_, Option<u32>>(3)?.unwrap_or(u32::MAX),
+                            dnf: r.get::<_, Option<String>>(4)?.as_deref() != Some("finished"),
+                        },
+                    ))
+                })
+                .map_err(err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(err)?;
+            let mut races: Vec<(i64, RaceRecord)> = Vec::new();
+            for (id, mode, finisher) in rows {
+                match races.last_mut() {
+                    Some((last, race)) if *last == id => race.players.push(finisher),
+                    _ => races.push((id, RaceRecord { mode, players: vec![finisher] })),
+                }
+            }
+            races.into_iter().map(|(_, race)| race).collect::<Vec<_>>()
+        };
+        let table = Arc::new(RatingTable::replay(&races));
+        let mut cached = self.ratings.lock().map_err(|_| poisoned())?;
+        if self.ratings_generation.load(Ordering::SeqCst) == generation {
+            *cached = Some(table.clone());
+        }
+        Ok(table)
+    }
+    /// Ranked players of a scope (0 = all modes) in leaderboard order:
+    /// REP, then races, then oldest account. Banned players are left out.
+    fn standings(&self, mode: u8) -> Result<Board> {
+        let scope = usize::from(mode);
+        if scope >= SCOPES {
+            return Err("invalid mode".into());
+        }
+        let table = self.rating_table()?;
+        let banned: HashSet<i64> = {
+            let db = self.lock()?;
+            let mut s = db
+                .prepare("SELECT id FROM players WHERE banned_until>?1")
+                .map_err(err)?;
+            let ids = s
+                .query_map([now()], |r| r.get(0))
+                .map_err(err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(err)?;
+            ids
+        };
+        let mut order: Vec<i64> = table.scopes[scope]
+            .keys()
+            .copied()
+            .filter(|id| !banned.contains(id))
+            .collect();
+        let standing = |id: &i64| &table.scopes[scope][id];
+        order.sort_by(|a, b| {
+            standing(b)
+                .rep
+                .total_cmp(&standing(a).rep)
+                .then(standing(b).races.cmp(&standing(a).races))
+                .then(a.cmp(b))
+        });
+        let positions = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i as u32 + 1))
+            .collect();
+        Ok(Board { table, scope, order, positions })
     }
     /// Top ten players on one track: lowest best lap, or highest drift score
     /// in mode 4. Each player appears once, with the car and direction of
@@ -698,20 +865,19 @@ impl Store {
         Ok(rows)
     }
     pub fn leaderboard(&self, mode: u8, limit: u32, offset: u32) -> Result<Vec<PlayerStats>> {
+        let board = self.standings(mode)?;
         let db = self.lock()?;
-        let sql = format!("SELECT id,name FROM ({RANKING_SQL}) ORDER BY rating LIMIT ?3 OFFSET ?4");
-        let mut s = db.prepare(&sql).map_err(err)?;
-        let players = s
-            .query_map(
-                params![mode, now(), limit.min(100), offset.min(100000)],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .map_err(err)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(err)?;
-        players
+        board
+            .order
             .iter()
-            .map(|(id, name)| aggregate_stats(&db, *id, name, mode))
+            .skip(offset as usize)
+            .take(limit.min(100) as usize)
+            .map(|&id| {
+                let name: String = db
+                    .query_row("SELECT name FROM players WHERE id=?1", [id], |r| r.get(0))
+                    .map_err(err)?;
+                Ok(board.rate(aggregate_stats(&db, id, &name, mode)?))
+            })
             .collect()
     }
     pub fn records(&self, player_id: i64) -> Result<Value> {
@@ -911,7 +1077,9 @@ impl Store {
             &race.to_string(),
             &json!({"reason":reason}),
         )?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.invalidate_ratings();
+        Ok(())
     }
     pub fn review_report(&self, admin: &str, id: i64, status: &str, notes: &str) -> Result<()> {
         if !matches!(status, "open" | "reviewing" | "resolved" | "dismissed") || notes.len() > 4000
@@ -1136,7 +1304,7 @@ impl Store {
     }
 }
 fn aggregate_stats(db: &Connection, id: i64, name: &str, mode: u8) -> Result<PlayerStats> {
-    db.query_row("SELECT COUNT(*),COALESCE(SUM(CASE WHEN rp.position=1 AND rp.finish_status='finished' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN rp.position<>1 AND rp.finish_status='finished' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN rp.finish_status='dnf' THEN 1 ELSE 0 END),0),COALESCE(SUM(rp.time_ms),0),COALESCE(SUM(rp.score),0) FROM race_players rp JOIN races r ON r.id=rp.race_id WHERE rp.player_id=?1 AND r.status='accepted' AND r.ranked=1 AND (?2=0 OR r.mode=?2)",params![id,mode],|r|Ok(PlayerStats{player_id:id,name:name.into(),races:r.get(0)?,wins:r.get(1)?,losses:r.get(2)?,dnfs:r.get(3)?,total_time_ms:r.get::<_,i64>(4)? as u64,total_score:r.get::<_,i64>(5)? as u64})).map_err(err)
+    db.query_row("SELECT COUNT(*),COALESCE(SUM(CASE WHEN rp.position=1 AND rp.finish_status='finished' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN rp.position<>1 AND rp.finish_status='finished' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN rp.finish_status='dnf' THEN 1 ELSE 0 END),0),COALESCE(SUM(rp.time_ms),0),COALESCE(SUM(rp.score),0) FROM race_players rp JOIN races r ON r.id=rp.race_id WHERE rp.player_id=?1 AND r.status='accepted' AND r.ranked=1 AND (?2=0 OR r.mode=?2)",params![id,mode],|r|Ok(PlayerStats{player_id:id,name:name.into(),races:r.get(0)?,wins:r.get(1)?,losses:r.get(2)?,dnfs:r.get(3)?,total_time_ms:r.get::<_,i64>(4)? as u64,total_score:r.get::<_,i64>(5)? as u64,..PlayerStats::default()})).map_err(err)
 }
 fn audit(
     tx: &Transaction<'_>,
@@ -1232,8 +1400,10 @@ mod tests {
             "accepted"
         );
         assert_eq!(s.stats(a, 0).unwrap().wins, 1);
-        assert_eq!(s.rating(a, 1).unwrap(), Some(1));
-        assert_eq!(s.rating(b, 0).unwrap(), Some(2));
+        let (sa, sb) = (s.stats(a, 1).unwrap(), s.stats(b, 0).unwrap());
+        assert_eq!((sa.rating, sa.rep, sa.opponent_rep, sa.opponent_rating), (1, 1016, 1000, 2));
+        assert_eq!((sb.rating, sb.rep), (2, 984));
+        assert_eq!(s.leaderboard(0, 10, 0).unwrap()[0].player_id, a);
         let board = s.track_leaderboard(1, "track").unwrap();
         assert_eq!(
             board.iter().map(|r| (r.name.as_str(), r.value, r.car)).collect::<Vec<_>>(),

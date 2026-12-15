@@ -2,7 +2,10 @@
 
 `nfsu1-server` keeps Online accounts, race results, news and moderation data in
 SQLite (`server/src/store.rs`, WAL with `synchronous=NORMAL`: a power loss
-can drop the last few commits but cannot corrupt the database). The lobby protocol itself is described in
+can drop the last few commits but cannot corrupt the database). The lobby
+state machine runs on its own thread (`server/src/lobby_thread.rs`), so its
+database writes never block the async runtime; other database work uses the
+blocking thread pool. The lobby protocol itself is described in
 [online-protocol.md](online-protocol.md).
 
 ## Configuration
@@ -37,12 +40,23 @@ regard to case, 1–12 characters of `A–Z a–z 0–9 _ -`. Collisions on crea
 receive a stable `_2`, `_3`, … suffix within 12 characters. A player may rename
 once per 24 hours; history is kept for administrators.
 
-The browser sends `{t:'identity',credential,profile}` on `/lan` and holds all
-traffic to the Online host (`10.77.0.1`) until the server acknowledges it with
-`{t:'identity',player_id,name}`. The credential never enters guest memory.
-The server ignores lobby traffic from unauthenticated addresses, uses the
-server-assigned name for `acct`, `auth` and `pers`, and allows one connection
-per player.
+The browser sends `{t:'identity',credential,profile,seq}` on `/lan`. The
+server echoes `seq` in `{t:'identity',seq,player_id,name}` or
+`{t:'identity',seq,error,code}`, and the browser accepts only the reply to its
+current attempt. Traffic to the Online host (`10.77.0.1`) is held while an
+attempt is pending and dropped after a failure. LAN traffic is never held, and
+the socket stays open; the next Online attempt retries after a 5–60 s backoff.
+A failed identity message also signs the socket out of any player it held.
+The credential never enters guest memory. The server ignores lobby traffic
+from unauthenticated addresses, uses the server-assigned name for `acct`,
+`auth` and `pers`, and allows one connection per player.
+
+Identity errors, on `/lan` and the HTTP API alike, carry a `code`:
+`invalid_credential` (no account has this credential, for example after a
+database reset), `restricted` (banned), `throttled` or `unavailable`. For
+`invalid_credential` only, Saves offers **Reset Online identity**: it deletes
+the companion file, and the next connection creates a new account. Results
+stay with the old account. A ban is never resettable this way.
 
 ## Results and statistics
 
@@ -64,10 +78,19 @@ logged for 30 days.
 
 Accepted ranked races (A–D lobbies) feed wins, losses, DNFs, records and best
 laps. Lobby `+usr`/`+who` stats and `snap` leaderboards (indices 1–5) use
-these values. Players rank by wins, then races, then account age; the Rating
-field is that leaderboard position (0 when unranked). It is refreshed when a
-player connects or finishes a race, so other players' cached ratings can lag.
-REP and the opponent averages are sent as `0`.
+these values, in the 35-field layout of the public nfsuserver.
+
+REP is an Elo score per mode (`server/src/ratings.rs`), with all modes
+together as a fifth scope. Everyone starts at 1000. Each pair of players in a
+race is one game won by the better position (two DNFs draw), with K = 32
+divided by the number of opponents, so a race moves REP about as much as one
+head-to-head game. Scores are replayed from the accepted ranked races, so
+invalidating a race corrects everyone's REP. Leaderboards order players by
+REP, then races, then account age, leaving out banned players; Rating is the
+position there (0 when unranked). OppsREP is the mean pre-race REP of the
+opponents faced; OppsRating is the mean current Rating of those opponents.
+Lobby stats are refreshed for every connected player when a race is accepted
+or an administrator bans, unbans or invalidates.
 
 `snap` indices 6–35 are per-track top-ten boards, numbered as in the public
 nfsuserver: 6–13 circuits 1001–1008, 14–21 sprints 1102–1109, 22–27 drags
@@ -101,7 +124,9 @@ restart. New identities are limited to 60 per minute per client.
 ## HTTP API
 
 Player endpoints use `Authorization: Bearer <credential>`. Mutating requests
-reject a cross-origin `Origin`. Errors are `{"error": "..."}`.
+reject a cross-origin `Origin`. Errors are `{"error": "..."}`, plus `code` for
+sign-in failures. Refused requests answer `400` with the reason; database
+faults answer `500` with a generic message and are logged.
 
 | Method and path | Body or query | Result |
 | --- | --- | --- |
