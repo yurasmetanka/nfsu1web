@@ -1,5 +1,14 @@
 --- a/web/src/host/io-worker.ts
 +++ b/web/src/host/io-worker.ts
+@@ -15,7 +15,7 @@
+ import {
+   CTL_IO_DOORBELL, E, MAX_THREADS, Op, RPC_DONE, RPC_POSTED, RPC_SLOT, RPC_TAKEN, type BootConfig,
+ } from './proto';
+-import { BLOCK, CACHE_DIR, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, type CacheFile, type Manifest } from './datacache';
++import { BLOCK, CACHE_DIR, ZERO_BLOCK, allZero, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, type CacheFile, type Manifest } from './datacache';
+ 
+ interface Init { memory: WebAssembly.Memory; ctl: SharedArrayBuffer; rpc: SharedArrayBuffer; cfg: BootConfig }
+ 
 @@ -37,6 +37,7 @@
    const r = await fetch(cfg.manifestUrl, { cache: 'no-cache' });
    if (!r.ok) throw new Error(`manifest: HTTP ${r.status}`);
@@ -8,3 +17,17 @@
    runs = blockRuns(m);
    dataRoot = mkdirNode('', '');
    for (const f of m.files) {
+@@ -168,7 +169,12 @@
+     const start = bi * BLOCK, len = Math.min(BLOCK, n.size - start);
+     const cf = await cacheFile(n);
+     if (cf && cf.have[bi]) {
+-      const b = new Uint8Array(len); cf.h.read(b, { at: start }); memPut(key, b); return b;
++      // a short block, or zeros where the server's block was not, is one the cache lost (datacache.ts putBlock):
++      // fetched again, not given to the game
++      const b = new Uint8Array(len), got = cf.h.read(b, { at: start });
++      if (got === len && (cf.have[bi] === ZERO_BLOCK || !allZero(b))) { memPut(key, b); return b; }
++      note(`[data] ${n.path}: cached block ${bi} is ${got < len ? `${got} of ${len} bytes` : 'empty'}; fetching it again`);
++      cf.have[bi] = 0;
+     }
+     const b = await fetchBlock(n, bi, start, len);
+     if (cf) putBlock(cf, bi, b);

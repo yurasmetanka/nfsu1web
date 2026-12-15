@@ -17,3 +17,29 @@
    blocks?: { url: string; size: number; max: number };
  }
  /** The manifest's compressed runs, if it has them in this cache's block size: [url, most blocks a request]. */
+@@ -53,10 +54,23 @@
+   return { h, have, haveH };
+ }
+ 
+-/** block bi of the file is in its cache file now */
++/** block bi of the file is in its cache file now.  The data is flushed before its byte in the map is set: unflushed,
++ *  a crash of the browser or the PC can keep the byte and lose the data, which then reads back as zeros.  The byte
++ *  is ZERO_BLOCK for a block that is zeros on the server, so that only such a block may read back as zeros. */
++export const ZERO_BLOCK = 2;
+ export function putBlock(cf: CacheFile, bi: number, b: Uint8Array) {
+-  cf.h.write(b, { at: bi * BLOCK }); cf.have[bi] = 1; cf.haveH.write(cf.have.subarray(bi, bi + 1), { at: bi });
++  if (cf.h.write(b, { at: bi * BLOCK }) !== b.length) return;
++  cf.h.flush();
++  cf.have[bi] = allZero(b) ? ZERO_BLOCK : 1; cf.haveH.write(cf.have.subarray(bi, bi + 1), { at: bi });
+ }
++/** whether a block is all zeros */
++export function allZero(b: Uint8Array) {
++  const w = b.byteOffset % 4 === 0 ? new Uint32Array(b.buffer, b.byteOffset, b.length >> 2) : null;
++  let i = 0;
++  if (w) { for (const x of w) if (x) return false; i = w.length << 2; }
++  for (; i < b.length; i++) if (b[i]) return false;
++  return true;
++}
+ 
+ export interface Scan {
+   /** bytes of the manifest's files, and of those that are in the cache */
