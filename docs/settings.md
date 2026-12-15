@@ -71,8 +71,8 @@ host and port to retain the same browser storage.
 Story movies always play; NFSU1 ignores the `movies` key in `settings.ini`.
 
 If the game freezes, stay on the frozen screen with the tab focused for at least
-30 seconds, then download the log. After 15 seconds without a new frame (20 while
-loading) the log gets a stall report of every game thread. `watchdog = <seconds>`
+30 seconds, then download the log. After 15 seconds without a new frame (at least
+20 while loading) the log gets a stall report of every game thread. `watchdog = <seconds>`
 in `settings.ini` changes that limit; `0` turns it off.
 
 ## HD fonts

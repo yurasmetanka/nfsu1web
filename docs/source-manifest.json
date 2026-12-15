@@ -617,10 +617,12 @@
     "upstream_revision": "31da468582c3de14fd6f4233831f62816e2df83d",
     "sources": [
       "runtime/watchdog.c",
-      "web/src/app/shell.ts"
+      "web/src/app/shell.ts",
+      "web/src/app/settings.ts",
+      "web/src/app/settings-ui.ts"
     ],
     "license": "MIT; patches/nfsu2-web.LICENSE",
-    "implementation": "Read NFSU1's game-flow state at 0x77a920 (set to 1/3/4/6/7 by 0x448b10, 0x448c40, 0x449250, 0x449840 and 0x449a10: front-end load, front end, track load, in game, track unload) instead of NFSU2's 0x8654a4, so the stall report uses the shorter limit only in the front end and in races. Pass NFSU2_WATCHDOG from settings.ini to the game.",
+    "implementation": "Read NFSU1's game-flow state machine at 0x77a920 (values 1 to 8; 3 = front end, set by 0x448c40, and 6 = in game, set by 0x449840) instead of NFSU2's 0x8654a4, so the stall report keeps its configured limit in the front end and in races and uses at least 20 s in every other state. Pass NFSU2_WATCHDOG from settings.ini to the game. Remove the Movie playback switch: upstream NOMOVIES filters only .vp6/.vp8/.bik/.mpg, while NFSU1 movies are .mad.",
     "validation": "Patch applies to the pinned upstream file; browser/game confirmation required."
   }
 }
