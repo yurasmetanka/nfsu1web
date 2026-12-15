@@ -1,5 +1,14 @@
 --- a/web/src/host/io-worker.ts
 +++ b/web/src/host/io-worker.ts
+@@ -15,7 +15,7 @@
+ import {
+   CTL_IO_DOORBELL, E, MAX_THREADS, Op, RPC_DONE, RPC_POSTED, RPC_SLOT, RPC_TAKEN, type BootConfig,
+ } from './proto';
+-import { BLOCK, CACHE_DIR, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, type CacheFile, type Manifest } from './datacache';
++import { BLOCK, CACHE_DIR, ZERO_BLOCK, allZero, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, setHave, type CacheFile, type Manifest } from './datacache';
+ 
+ interface Init { memory: WebAssembly.Memory; ctl: SharedArrayBuffer; rpc: SharedArrayBuffer; cfg: BootConfig }
+ 
 @@ -37,6 +37,7 @@
    const r = await fetch(cfg.manifestUrl, { cache: 'no-cache' });
    if (!r.ok) throw new Error(`manifest: HTTP ${r.status}`);
@@ -8,3 +17,57 @@
    runs = blockRuns(m);
    dataRoot = mkdirNode('', '');
    for (const f of m.files) {
+@@ -138,7 +139,8 @@
+     return { why: ac.signal.aborted ? `no answer for ${f.stall / 1000} s` : String((e as Error)?.message ?? e), again: true };
+   } finally { clearTimeout(timer); }
+ }
+-async function fetchBlock(n: DNode, bi: number, start: number, len: number): Promise<Uint8Array> {
++/** the block from the server; with once, a single try (it throws if that fails) */
++async function fetchBlock(n: DNode, bi: number, start: number, len: number, once = false): Promise<Uint8Array> {
+   while (fetching >= FETCHES) await new Promise<void>(r => fetchWait.push(r));
+   fetching++;
+   const what = `${n.path} block ${bi}`, t0 = performance.now();
+@@ -152,7 +154,7 @@
+         if (k > 1 || s >= SLOW_MS / 1000) note(`[data] ${what}: in after ${s.toFixed(1)} s${k > 1 ? `, ${k} tries` : ''}`);
+         return r;
+       }
+-      if (!r.again || (r.size && ++sized >= 3)) throw new Error(`${what}: ${r.why}`);
++      if (once || !r.again || (r.size && ++sized >= 3)) throw new Error(`${what}: ${r.why}`);
+       if (k <= 3 || k % 10 === 0) note(`[data] ${what}: ${r.why}; again in ${wait / 1000} s (try ${k + 1})`);
+       await new Promise(res => setTimeout(res, wait));
+     }
+@@ -167,12 +169,30 @@
+   p = (async () => {
+     const start = bi * BLOCK, len = Math.min(BLOCK, n.size - start);
+     const cf = await cacheFile(n);
++    // A short block is one the cache lost (datacache.ts putBlock): fetched again, not given to the game.  So are zeros
++    // not marked ZERO_BLOCK, but they may be the server's own (a cache from before the mark): one try, and the cached
++    // block, still marked, if it fails (no connection).
++    let zeros: Uint8Array | null = null;
+     if (cf && cf.have[bi]) {
+-      const b = new Uint8Array(len); cf.h.read(b, { at: start }); memPut(key, b); return b;
+-    }
+-    const b = await fetchBlock(n, bi, start, len);
+-    if (cf) putBlock(cf, bi, b);
++      const b = new Uint8Array(len), got = cf.h.read(b, { at: start });
++      if (got === len && (cf.have[bi] === ZERO_BLOCK || !allZero(b))) { memPut(key, b); return b; }
++      note(`[data] ${n.path}: cached block ${bi} is ${got < len ? `${got} of ${len} bytes` : 'zeros'}; fetching it again`);
++      if (got === len) zeros = b;
++      else try { setHave(cf, bi, 0); } catch (e) { cf.have[bi] = 0; note(`[data] ${n.path}: block ${bi} stays marked: ${e}`); }
++    }
++    let b: Uint8Array;
++    try { b = await fetchBlock(n, bi, start, len, !!zeros); }
++    catch (e) {
++      if (!zeros) throw e;
++      note(`[data] ${(e as Error)?.message ?? e}; the cached zeros are used`);
++      memPut(key, zeros);
++      return zeros;
++    }
+     memPut(key, b);
++    // stored once this read is answered, so that it does not wait for putBlock's flush
++    if (cf) setTimeout(() => {
++      try { putBlock(cf, bi, b); } catch (e) { note(`[data] ${n.path}: block ${bi} is not kept on this PC: ${e}`); }
++    }, 0);
+     return b;
+   })();
+   inflight.set(key, p);

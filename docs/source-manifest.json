@@ -624,5 +624,17 @@
     "license": "MIT; patches/nfsu2-web.LICENSE",
     "implementation": "Read NFSU1's game-flow state machine at 0x77a920 (values 1 to 8; 3 = front end, set by 0x448c40, and 6 = in game, set by 0x449840) instead of NFSU2's 0x8654a4, so the stall report keeps its configured limit in the front end and in races and uses at least 20 s in every other state. Pass NFSU2_WATCHDOG from settings.ini to the game. Remove the Movie playback switch: upstream NOMOVIES filters only .vp6/.vp8/.bik/.mpg, while NFSU1 movies are .mad.",
     "validation": "Patch applies to the pinned upstream file; browser/game confirmation required."
+  },
+  "data_cache_integrity": {
+    "date": "2026-12-15",
+    "upstream_revision": "31da468582c3de14fd6f4233831f62816e2df83d",
+    "sources": [
+      "web/src/host/datacache.ts",
+      "web/src/host/io-worker.ts",
+      "web/src/host/predownload-worker.ts"
+    ],
+    "license": "MIT; patches/nfsu2-web.LICENSE",
+    "implementation": "Flush a cached 1 MiB block before marking it present, and mark a block that is zeros on the server with 2 in the .have map. The I/O worker fetches again a cached block that reads short, clearing its mark, instead of passing it to the game. A cached block of zeros without that mark gets one try, and the cached zeros, still marked, if it fails, so a complete cache from before the mark keeps working without a connection. A fetched block is stored once the read is answered, so that read does not wait for the flush, and errors while repairing the cache are logged rather than failing the read. Predownload fails with a message when the browser keeps only part of a block. NFSU1's .mad parser (0x411d30) loops forever on a zero chunk length and the movie player waits without a timeout, so a lost movie block hangs the game before story events 78 and 92.",
+    "validation": "Patches apply to the pinned upstream files; the changed files type-check and the bundle builds; putBlock order and the zero mark were checked in Node with a fake handle. Browser/game confirmation required."
   }
 }
