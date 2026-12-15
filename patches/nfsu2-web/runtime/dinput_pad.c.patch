@@ -27,16 +27,41 @@
  #define INST_D1 0x50414447u               /* "GDAP" */
  static void put_instance_guid(uint32_t p){ put_guid(p, INST_D1, 0x4E46, 0x11F0, k_inst_d4); }
  int dipad_guid(uint32_t g){
-@@ -269,7 +268,7 @@
-      * "Press a button" prompt, which only a pad button ends. */
-     static int seen = 0;
+@@ -260,16 +259,24 @@
+     int dipad_ff_on(void);
+     if ((flags & 0x100u) && !dipad_ff_on()) return 0;        /* DIEDFL_FORCEFEEDBACK */
+     PadState s; gamepad_read(&s);
+-    /* The game's own rescan every 32 frames (0x5cfa10 reads [0x8364e8]
+-     * every frame) finds a controller plugged in later.  Hotplug mode keeps
+-     * it on.  The default mode offers the device once a controller has been
+-     * seen and keeps it from then on (rescan off again): with no controller
+-     * there is no game pad, as in the original game.  A device that nothing
+-     * drives would leave a keyboard player stuck on the Joypad page's
+-     * "Press a button" prompt, which only a pad button ends. */
+-    static int seen = 0;
++    /* The game's own rescan every 32 frames finds a controller plugged in
++     * later.  In NFSU1 (0x419ea5) it runs while the counter [0x736340] is
++     * not zero; a front-end screen raises the counter while it exists
++     * (0x413a09, 0x413a50).  We add our own reference to that counter
++     * instead of overwriting it, so the screen's count survives.  Hotplug
++     * mode keeps the rescan on.  The default mode offers the device once a
++     * controller has been seen and keeps it from then on (our reference
++     * dropped again): with no controller there is no game pad, as in the
++     * original game.  A device that nothing drives would leave a keyboard
++     * player stuck on the Joypad page's "Press a button" prompt, which only
++     * a pad button ends. */
++    static int seen = 0, rescan_ref = 0;
      if (mode == MODE_HOTPLUG || !seen){
 -        if (mem_is_committed(0x8364e8u)) MR32(0x8364e8u) = mode == MODE_HOTPLUG || !s.connected;
-+        if (mem_is_committed(0x736340u)) MR32(0x736340u) = mode == MODE_HOTPLUG || !s.connected;
++        int want = mode == MODE_HOTPLUG || !s.connected;
++        if (want != rescan_ref && mem_is_committed(0x736343u)){
++            MR32(0x736340u) += want ? 1u : 0xffffffffu;
++            rescan_ref = want;
++        }
          if (!s.connected) return 0;
      }
      seen = 1;
-@@ -376,11 +375,13 @@
+@@ -376,11 +383,13 @@
      if (on < 0) on = gamepad_env_flag("NFSU2_PAD_FE_KEYS", 1);
      uint32_t press = buttons & ~d->fe_prev, rel = d->fe_prev & ~buttons;
      d->fe_prev = buttons;
@@ -53,7 +78,7 @@
  }
 
  /* ---- the default layout ------------------------------------------------------------
-@@ -506,17 +507,13 @@
+@@ -506,17 +515,13 @@
  static uint32_t g_ff_gain = 10000u;     /* DIPROP_FFGAIN */
  static int g_ff_paused, g_ff_actoff;    /* SendForceFeedbackCommand */
  static int ff_log(void){ static int v = -1; if (v < 0){ const char *e = getenv("NFSU2_FF_LOG"); v = e && *e && *e != '0'; } return v; }
@@ -77,7 +102,7 @@
  }
  static double ff_now(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
  static const char *ff_name(int k){
-@@ -582,62 +579,7 @@
+@@ -582,62 +587,7 @@
                            e->env, e->att_lvl, e->att_us, e->fade_lvl, e->fade_us);
      if (fl & DIEP_START) eff_start(e, 1u, 0u);
      return DI_OK;
@@ -140,7 +165,7 @@
  /* Every frame (GetDeviceState): the running effects as two motor levels.
   * A periodic effect is a vibration: slow ones (period 60 ms and more, 16 Hz
   * and less) on the strong, low-frequency motor, fast ones (25 ms and less)
-@@ -648,6 +590,10 @@
+@@ -648,6 +598,10 @@
  static float g_ff_last[2] = { -1.f, -1.f };
  static void ff_mix(void){
      if (!dipad_ff_on()) return;
@@ -151,7 +176,7 @@
      double now = ff_now();
      double strong = 0, weak = 0;
      for (int i = 0; i < NEFF; i++){
-@@ -675,8 +621,12 @@
+@@ -675,8 +629,12 @@
              else { strong += a * 0.5; weak += a * 0.5; }
          } else if (e->kind == EF_CONST || e->kind == EF_RAMP) weak += a * 0.5;
      }

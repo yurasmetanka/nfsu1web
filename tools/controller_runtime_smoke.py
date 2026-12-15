@@ -98,14 +98,19 @@ int main(int argc, char **argv){
     assert(nfsu1_controller_vibration() == !vibration); /* Polling preserves native menu edits. */
     init.esp = 0x1000; __wrap_sub_0041d030(&init);
     assert(init.ecx == 0x11223344 && nfsu1_controller_vibration() == vibration);
+    MR32(0x736340) = 1; /* a native front-end screen holds the rescan open */
     dipad_enum(0, 4, 0x1234, 0, 1);
     assert(!enumerated);
-    assert(MR32(0x736340) == (off ? 0 : 1));
+    assert(MR32(0x736340) == (off ? 1 : 2));
+    dipad_enum(0, 4, 0x1234, 0, 1);
+    assert(MR32(0x736340) == (off ? 1 : 2)); /* one reference, however often rescanned */
     state.connected = 1; state.family = PADF_XBOX;
     strcpy(state.name, "Xbox Wireless Controller");
     dipad_enum(0, 4, 0x1234, 0, 1);
     if (off){ assert(!enumerated); puts("PASS: disabled controller stays absent."); return 0; }
-    assert(enumerated == 1 && MR32(0x736340) == hotplug);
+    assert(enumerated == 1 && MR32(0x736340) == 1u + hotplug);
+    MR32(0x736340) -= 1; /* the screen closes: only our reference may remain */
+    assert(MR32(0x736340) == hotplug);
     profile(instance);
     assert(!fallback);
     /* A/B select/back, Start pause, D-pad and stick menu navigation. */
