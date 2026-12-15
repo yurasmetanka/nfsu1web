@@ -1,6 +1,6 @@
 --- a/web/src/app/settings-ui.ts
 +++ b/web/src/app/settings-ui.ts
-@@ -21,54 +21,29 @@
+@@ -21,54 +21,28 @@
  interface Group { title: string; items: Item[]; status?: boolean; own?: boolean }
  
  const GROUPS: Group[] = [
@@ -49,7 +49,6 @@
 -    { key: 'hfr_fixes', label: 'High-frame-rate fixes', help: 'For the parts of the game that count frames: default, all, none, or a list of ticks, timer, particles, trail, audio, rtf.', c: { t: 'text', placeholder: 'default' }, more: true },
 -    { key: 'nos_trail_length', label: 'Nitrous trail length', help: 'Length factor of the nitrous and speed-streak trails (1 = normal).', c: { t: 'num', min: 0, step: 0.1 }, more: true },
 +    { key: 'intro', label: 'Startup movies', help: 'Skippable lets you skip them. Original keeps the game’s usual behavior. Off skips them automatically.', c: { t: 'seg', opts: [['skippable', 'Skippable'], ['original', 'Original'], ['off', 'Off']] } },
-+    { key: 'movies', label: 'Movie playback', help: 'Turn in-game movie playback on or off.', c: { t: 'switch' } },
 +  ] },
 +  { title: 'Audio', items: [
 +    { key: 'sound', label: 'Sound output', help: 'Enable game audio. Music, engine and effects levels can be adjusted in the game’s Options menu.', c: { t: 'switch' } },
@@ -74,7 +73,7 @@
    ] },
  ];
  
-@@ -284,6 +259,11 @@
+@@ -284,6 +258,11 @@
    private row(it: Item): HTMLElement {
      const def = keyDef(it.key)!;
      const row = document.createElement('div'); row.className = 'set'; row.dataset.key = it.key;
@@ -86,7 +85,7 @@
      const id = `set-${it.key}`;
      const cur = this.current(it.key);
      const f = this.resolved.file[it.key];
-@@ -295,6 +275,7 @@
+@@ -295,6 +274,7 @@
      if (label instanceof HTMLLabelElement) label.htmlFor = id;
      const help = document.createElement('p'); help.className = 'set-help'; help.id = `${id}-help`; help.textContent = it.help;
      const ctl = document.createElement('div'); ctl.className = 'set-control';
@@ -94,7 +93,7 @@
      let described: HTMLElement;                      // what aria-describedby goes on
      if (c.t === 'switch') {
        const on = boolOn(cur || 'off');
-@@ -307,6 +288,7 @@
+@@ -307,6 +287,7 @@
        described = b;
      } else if (c.t === 'seg') {
        const seg = document.createElement('div'); seg.className = 'seg';

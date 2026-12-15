@@ -611,5 +611,18 @@
     "license": "MIT; patches/nfsu2-web.LICENSE",
     "implementation": "Port mobile touch controls (menu D-pad, OK/Back/Keyboard text-entry bar, driving pedals with Gas-to-Nitro slide, gear buttons, Buttons/Thumb-stick/Tilt steering, 1-finger touch-to-mouse with 1-change-per-frame step queue and 2-finger drag, portrait layout and screen wake lock) from th0mk/nfsu2-web to NFSU1's native key and race-HUD state.",
     "validation": "TypeScript check, esbuild bundle, browser startup smoke, keyboard smoke and touch controls smoke."
+  },
+  "stall_watchdog": {
+    "date": "2026-12-15",
+    "upstream_revision": "31da468582c3de14fd6f4233831f62816e2df83d",
+    "sources": [
+      "runtime/watchdog.c",
+      "web/src/app/shell.ts",
+      "web/src/app/settings.ts",
+      "web/src/app/settings-ui.ts"
+    ],
+    "license": "MIT; patches/nfsu2-web.LICENSE",
+    "implementation": "Read NFSU1's game-flow state machine at 0x77a920 (values 1 to 8; 3 = front end, set by 0x448c40, and 6 = in game, set by 0x449840) instead of NFSU2's 0x8654a4, so the stall report keeps its configured limit in the front end and in races and uses at least 20 s in every other state. Pass NFSU2_WATCHDOG from settings.ini to the game. Remove the Movie playback switch: upstream NOMOVIES filters only .vp6/.vp8/.bik/.mpg, while NFSU1 movies are .mad.",
+    "validation": "Patch applies to the pinned upstream file; browser/game confirmation required."
   }
 }

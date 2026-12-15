@@ -12,7 +12,6 @@ control difficulty, transmission and camera.
 | Resolution | Automatic canvas device pixels, with an 8192-pixel dimension limit. Resize/fullscreen triggers a device reset. |
 | Widescreen | On by default; turn it off in Options for the original 4:3 view. |
 | Startup movies | Skippable by default; Original keeps the game's usual behavior, Off skips them automatically. |
-| Movie playback | Turn in-game movie playback on or off. |
 | Audio | Sound output and audio response. |
 | When the game loses focus | Pause (default) freezes the game and sound when switching tabs or windows, then resumes on return. Keep running continues the game. The game’s network background-run flag can keep its network screens running with sound muted. Applies on the next launch. |
 | Touch controls | Steering mode (Buttons, Thumb stick, Tilt), Level horizon (during Tilt steering) and Touch controls size (Small, Medium, Large) on mobile/touch devices. |
@@ -68,6 +67,13 @@ and gear shift buttons).
 
 Saves use `save-nfsu1`, game-data caching uses `cache-nfsu1`. Keep the same
 host and port to retain the same browser storage.
+
+Story movies always play; NFSU1 ignores the `movies` key in `settings.ini`.
+
+If the game freezes, stay on the frozen screen with the tab focused for at least
+30 seconds, then download the log. After 15 seconds without a new frame (at least
+20 while loading) the log gets a stall report of every game thread. `watchdog = <seconds>`
+in `settings.ini` changes that limit; `0` turns it off.
 
 ## HD fonts
 
