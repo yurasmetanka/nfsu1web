@@ -12,7 +12,7 @@
 @@ -1028,6 +1028,36 @@
      }
  }
-
+ 
 +/* SetFVF replaces the declaration even with a programmable vertex shader.
 + * The map keeps VS/PS 1 bound; retaining its preceding FLOAT2 declaration
 + * loses q before the shader can pass it to projected texture sampling.
@@ -216,14 +216,13 @@
      vsk = aspect_apply(vsk, prog);
 +    { void metal_set_fe_canvas(float);
 +      metal_set_fe_canvas(nfsu1_fe_canvas(vsk, prog)); }
-
+ 
      /* Declaration parsing ONCE per (declaration, shader).
       * Previously every draw rebuilt it from scratch, reading up to 32
-@@ -1642,6 +1791,27 @@
-     const DElem *el = dcc[dci].el; int nel = dcc[dci].nel;
+@@ -1643,6 +1792,27 @@
      int p_off = dcc[dci].p_off, p_type = dcc[dci].p_type, c_off = dcc[dci].c_off,
          c_type = dcc[dci].c_type, t_off = dcc[dci].t_off, t_type = dcc[dci].t_type;
-+
+ 
 +    nfsu1_depth_draw(vp, stride, vsk, prog, el, nel, p_off, p_type);
 +
 +    /* Capture only draws inside the actual road routine, even if inherited
@@ -244,9 +243,10 @@
 +                    (double)MRF32(vp+24u), (double)MRF32(vp+28u));
 +        }
 +    } }
-
++
      /* ---------------- GPU vertex shader (GPUVS) ----------------
       * Measured: ~45% of the run time was in the CPU vs_run interpreter,
+      * ceiling ~3.5 M vertices/s.  The game's own bytecode is translated to
 @@ -1760,7 +1930,7 @@
              out->r1=0.f; out->g1=0.f; out->b1=0.f; out->a1=0.f;
              for (int ts = 0; ts < 4; ts++){
@@ -294,7 +294,20 @@
          else if (MID(CreateTexture)){
              /* (this,W,H,Levels,Usage,Format,Pool,ppTex,pShared) */
              uint32_t w=A(c,1), h=A(c,2), lev=A(c,3), usage=A(c,4), fmt=A(c,5), pool=A(c,6);
-@@ -3962,6 +4143,10 @@
+@@ -3878,6 +4059,12 @@
+             if (!sf){ if(pp) MR32(pp)=0; r=0x8007000Eu; goto surf_done; }
+             com_addref(self0);
+             MR32(sf+40)=2;
++            /* +44: cube FACE index + 1, 0 for a 2D surface.  A cube texture
++             * shares the 2D vtable, so GetCubeMapSurface lands here rather
++             * than in the IDirect3DCubeTexture9 branch that set it; without it
++             * SetRenderTarget sent all six faces to face 0 (NFSU1's car
++             * reflection map: five faces never drawn, car paint flickering). */
++            MR32(sf+44) = cube3 ? face3 + 1u : 0u;
+             uint32_t self=A(c,0);
+             if (self && mem_is_committed(self+31)){
+                 MR32(sf+4)=MR32(self+4); MR32(sf+8)=MR32(self+8);
+@@ -3962,6 +4149,10 @@
                if (!(flags & 0x1u)){
                    audio_init();
                    MR32(b+28) = (uint32_t)audio_register(MR32(b+8), bytes, rate, chans, bits);
@@ -305,7 +318,7 @@
                } }
              if(pp) MR32(pp)=b; r=0; }
          else if (MID(GetCaps)){
-@@ -4072,6 +4257,17 @@
+@@ -4072,6 +4263,17 @@
              if(pn2){ mem_commit(pn2,4); MR32(pn2)= b2; }
              r=0; }
          else if (MID(Unlock)){
@@ -323,9 +336,9 @@
              /* VOICELOG=1: the game's OWN sound channel table.
               * sub_00725378 walks the table with address [0x8b466c], stride
               * 0x90, count [0x8b460c] (int16); it tests byte +0x26 as "in use".
-@@ -4729,7 +4925,7 @@
+@@ -4729,7 +4931,7 @@
  }
-
+ 
  static void fill_caps(uint32_t p){
 -    mem_commit(p,0x150); memset(g_mem+p,0,0x150);
 +    mem_commit(p,0x130); memset(g_mem+p,0,0x130); /* sizeof(D3DCAPS9) */
