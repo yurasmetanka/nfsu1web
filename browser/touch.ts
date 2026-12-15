@@ -8,7 +8,9 @@
 //                 Steering mode cycle button, and Tilt recenter button
 //   - Menu controls:
 //       D-pad (ArrowUp / ArrowLeft / ArrowRight / ArrowDown) bottom-left,
-//       Type (on-screen keyboard input for profile/save names), Back (Escape), and OK (Enter) bottom-right,
+//       Type (on-screen keyboard input for profile/save names), Back (Escape + Backspace), and OK (Enter) bottom-right,
+//       (Speed.exe's frontend key map at 0x7032d8 has Backspace, not Escape; Escape is kept for the
+//       race map's pause and the text editor),
 //       plus direct touch-to-mouse tap on menu items and two-finger drag to rotate the car in the garage.
 const PAD_A = 0, PAD_X = 2, PAD_LB = 4, PAD_RB = 5;
 
@@ -399,7 +401,7 @@ export class TouchControls {
     add('m-right', 'Right', svg(ICONS.right), { keys: ['ArrowRight'] }, 'menu dpad');
     add('m-down', 'Down', svg(ICONS.menuDown), { keys: ['ArrowDown'] }, 'menu dpad');
     add('m-type', 'Keyboard', svg(ICONS.kbd), { act: () => this.toggleType() }, 'menu wide');
-    add('m-back', 'Back', { text: 'Back' }, { keys: ['Escape'] }, 'menu wide');
+    add('m-back', 'Back', { text: 'Back' }, { keys: ['Escape', 'Backspace'] }, 'menu wide');
     add('m-ok', 'OK', { text: 'OK' }, { keys: ['Enter'] }, 'menu wide');
 
     this.relabel();
