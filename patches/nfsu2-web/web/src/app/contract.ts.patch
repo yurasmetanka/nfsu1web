@@ -8,7 +8,15 @@
  
  /** Given to every subsystem. */
  export interface CommonOptions {
-@@ -81,6 +82,18 @@
+@@ -43,6 +44,7 @@
+ }
+ 
+ export interface NetOptions extends CommonOptions {
++  saveDir?: string;
+   /** the name other browsers see on the server's LAN */
+   name: string;
+   /** a line for the player from the game (a friend joined, left, went into a race) */
+@@ -81,6 +83,18 @@
    /** performance.now() of the player's last key, mouse or controller input; null: the page cannot tell
     *  (the game's own driver plays an input script) */
    lastInput?(): number | null;

@@ -1,4 +1,13 @@
 /* Original menu treatment. No game artwork, fonts or textures are bundled. */
+.online-panel h3 { margin: 24px 0 12px; }
+.online-panel article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.online-panel table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.online-panel th, .online-panel td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--line); }
+.online-panel label { display: block; margin: 10px 0; }
+.online-panel select, .online-panel input, .online-panel textarea { background: var(--field); color: var(--text); border: 1px solid var(--line); padding: 8px; font: inherit; max-width: 100%; }
+.online-panel textarea { display: block; width: 100%; resize: vertical; margin-top: 8px; }
+.online-panel #online-board { overflow-x: auto; }
+.profiles .row input { background: var(--field); color: var(--text); border: 1px solid var(--line); padding: 8px; }
 :root {
   --bg: #090e12;
   --frame: #10171c;

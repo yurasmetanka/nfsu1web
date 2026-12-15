@@ -4,6 +4,10 @@ mod lan;
 mod manifest;
 mod online;
 mod paths;
+mod store;
+mod api;
+mod reporter;
+mod throttle;
 
 use std::env;
 use std::net::SocketAddr;
@@ -74,6 +78,10 @@ struct Args {
     /// Maximum connected players (virtual LAN supports up to 2045)
     #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u16).range(1..=2045))]
     max_players: u16,
+
+    /// Persistent online database (or NFSU1_DB environment variable)
+    #[arg(long, default_value = "work/online.sqlite")]
+    database: PathBuf,
 
     /// Validate inputs without binding a port
     #[arg(long)]
@@ -160,12 +168,39 @@ async fn main() -> ExitCode {
     let fonts = local.is_some_and(|assets| !assets.font_files.is_empty());
     let online_data = local.is_some_and(|assets| !assets.online_files.is_empty());
     let remote = local.is_none();
-    let lan = LanSwitch::new(usize::from(args.max_players));
+    let database = env::var_os("NFSU1_DB").map(PathBuf::from).unwrap_or(args.database);
+    let store = match store::Store::open(&resolve_path(&cwd, &database)) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            eprintln!("error: cannot open online database: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let admin_token = match load_admin_token() {
+        Ok(token) => token,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if admin_token.is_none() {
+        println!("Online administration disabled (set NFSU1_ADMIN_TOKEN to enable /admin).");
+    }
+    if let Err(error) =
+        throttle::configure_client_ip_header(env::var("NFSU1_CLIENT_IP_HEADER").ok().as_deref())
+    {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+    let lan = LanSwitch::persistent(usize::from(args.max_players), store.clone());
     let state = AppState {
         config: Arc::new(config),
         lan: lan.clone(),
+        store,
+        admin_token: Arc::new(admin_token),
     };
     let app = Router::new()
+        .merge(api::router())
         .route("/lan", get(lan::lan_ws))
         .route("/players", get(lan::players).head(lan::players))
         .fallback(get(handle).head(handle))
@@ -212,7 +247,7 @@ async fn main() -> ExitCode {
         println!("Online car data: stock table restored in a local overlay.");
     }
 
-    if let Err(e) = axum::serve(listener, app).await {
+    if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
         eprintln!("error: server failed: {e}");
         return ExitCode::from(1);
     }
@@ -263,4 +298,23 @@ mod tests {
         ])
         .is_ok());
     }
+}
+
+/// Admin token from `NFSU1_ADMIN_TOKEN`. Unset or empty disables `/admin`; a
+/// configured but weak token is a startup error rather than silently accepted.
+fn load_admin_token() -> Result<Option<String>, String> {
+    const MIN_ADMIN_TOKEN: usize = 32;
+    let token = env::var("NFSU1_ADMIN_TOKEN").unwrap_or_default();
+    if token.is_empty() {
+        return Ok(None);
+    }
+    if token.len() < MIN_ADMIN_TOKEN
+        || token.len() > 256
+        || !token.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(format!(
+            "NFSU1_ADMIN_TOKEN must be {MIN_ADMIN_TOKEN}-256 printable ASCII characters without spaces"
+        ));
+    }
+    Ok(Some(token))
 }

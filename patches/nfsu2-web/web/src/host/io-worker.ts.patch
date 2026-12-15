@@ -8,3 +8,36 @@
    runs = blockRuns(m);
    dataRoot = mkdirNode('', '');
    for (const f of m.files) {
+@@ -199,18 +200,21 @@
+ 
+ // ---------------------------------------------------------------- /save ----
+ let saveRoot: FileSystemDirectoryHandle;
++// Online credentials live beside the saves but are host-only: the guest can
++// neither list nor open them.
++const HOST_ONLY_SAVE = '.online';
+ async function saveDirAt(parts: string[], create: boolean): Promise<FileSystemDirectoryHandle | null> {
+   let d = saveRoot;
+   for (const p of parts) {
+     if (!p || p === '.') continue;
+-    if (p === '..') return null;
++    if (p === '..' || p === HOST_ONLY_SAVE) return null;
+     try { d = await d.getDirectoryHandle(p, { create }); } catch { return null; }
+   }
+   return d;
+ }
+ async function saveEntry(rel: string): Promise<{ parent: FileSystemDirectoryHandle; name: string; kind: 'file' | 'directory' | null; h: FileSystemHandle | null } | null> {
+   const parts = rel.split('/').filter(p => p && p !== '.');
+-  if (parts.some(p => p === '..')) return null;
++  if (parts.some(p => p === '..' || p === HOST_ONLY_SAVE)) return null;
+   if (!parts.length) return { parent: saveRoot, name: '', kind: 'directory', h: saveRoot };
+   const parent = await saveDirAt(parts.slice(0, -1), false);
+   if (!parent) return null;
+@@ -382,7 +386,7 @@
+         const list: { name: string; type: number; ino: number }[] = [{ name: '.', type: FT_DIR, ino: 1 }, { name: '..', type: FT_DIR, ino: 1 }];
+         if (f.mount === 'data') { const nd = f.node ?? dataLookup(f.path); for (const k of nd?.kids?.values() ?? []) list.push({ name: k.name, type: k.dir ? FT_DIR : FT_FILE, ino: k.ino }); }
+         else for await (const [name, h] of (f.dh as any).entries() as AsyncIterable<[string, FileSystemHandle]>)
+-          list.push({ name, type: h.kind === 'directory' ? FT_DIR : FT_FILE, ino: inoOf(joinRel(f.path, name)) });
++          if (name !== HOST_ONLY_SAVE) list.push({ name, type: h.kind === 'directory' ? FT_DIR : FT_FILE, ino: inoOf(joinRel(f.path, name)) });
+         f.dirents = list;
+       }
+       const buf = n(1), len = n(2); let used = 0;

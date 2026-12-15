@@ -1,6 +1,6 @@
 --- a/web/src/app/saves-ui.ts
 +++ b/web/src/app/saves-ui.ts
-@@ -1,13 +1,11 @@
+@@ -1,18 +1,18 @@
 -// The saves section of the start page: the profiles in this browser (each can
 -// be renamed: profile.ts renameProfile), a backup of the whole save
 +// The saves section of the start page: NFSU1 profiles in this browser, a backup of the whole save
@@ -17,7 +17,26 @@
  import { AUTOSAVE_SEEN, coverOf, isProfileFile, modCars, NAME_MAX, profileName, renameProfile, type RenameFiles } from './profile';
  import { listZip, unzip, zip, ZipError, type ZipEntry } from './zip';
  import { downloadBlob, stamp } from './logs';
-@@ -75,7 +73,7 @@
+ import { fmtBytes } from './checks';
+ import { resolveEnv } from './settings';
++import { ensureIdentity, identityPath, ONLINE_DIRECTORY, readIdentity, renameOnline } from './online';
++import { mountOnlinePanel } from './online-ui';
+ import { gameDataKept, type DownloadState, type DownloadStatus, type Predownload } from './predownload';
+ 
+ export interface SavesDeps {
+@@ -65,17 +65,18 @@
+   return parts.join('/');
+ }
+ 
+-export async function exportSaves(saveDir: string): Promise<{ zip: Uint8Array; files: number; name: string; shotBytes: number }> {
++export async function exportSaves(saveDir: string, includeOnline = true): Promise<{ zip: Uint8Array; files: number; name: string; shotBytes: number }> {
+   const files = await listFiles(saveDir);
+   const entries: ZipEntry[] = [];
+   let shotBytes = 0;
+   for (const f of files) {
+     if (f.path === 'autotest-script.txt') continue;          // a test run's input script, not a save
++    if (!includeOnline && f.path.startsWith(ONLINE_DIRECTORY)) continue;
+     const data = await readBytes(saveDir, f.path);
      if (isScreenshot(f.path)) shotBytes += data.length;
      entries.push({ name: f.path, data, mtime: f.mtime });
    }
@@ -26,11 +45,21 @@
  }
  
  export interface Restore {
-@@ -131,6 +129,14 @@
-     if (why) { out.refused.push({ name: s[1], why }); gone.add(lower(s[1])); continue; }
+@@ -100,6 +101,10 @@
+ 
+ /** A zip of this page's backup or of the PC game's profiles, or a profile's own file (fileName: its name, for the messages). */
+ export async function readBackup(buf: Uint8Array, fileName = 'the file'): Promise<Restore> {
++  if (nfsu1ProfileName(fileName)) {
++    if (!buf.length || buf.length > MAX_ENTRY) throw new Error('Invalid save size.');
++    return profilesIn([{ path: `${NFSU1_PROFILES_DIR}/${fileName.split(/[\\/]/).pop()}`, data: buf }], []);
++  }
+   if (isProfileFile(buf)) return profilesIn([{ path: fileName, data: buf }], []);
+   // a backup zipped from a folder ("saves/NFS Underground 2/...") still restores: strip one common top folder
+   const listed = await listZip(buf);
+@@ -132,6 +137,14 @@
      out.profiles.push(s[1]);
      if (modCars(e.data)) out.modded.push(s[1]);
-+  }
+   }
 +  const known = new Set(out.profiles.map(lower));
 +  for (const e of files) {
 +    if (!e.path.toLowerCase().startsWith(`${NFSU1_PROFILES_DIR}/`)) continue;
@@ -38,10 +67,100 @@
 +      ? nfsu1NamesFromIndex(e.data)
 +      : [nfsu1ProfileName(e.path)].filter((name): name is string => !!name);
 +    for (const name of names) if (!known.has(lower(name))) { out.profiles.push(name); known.add(lower(name)); }
-   }
++  }
    out.entries = files.filter(e => {
      const s = e.path.split('/');
-@@ -308,7 +314,7 @@
+     return !(s.length >= 3 && s[0] === PROFILES_DIR && gone.has(lower(coverOf(s[1])?.profile ?? s[1])));
+@@ -146,6 +159,22 @@
+  */
+ function profilesIn(files: FileIn[], skipped: string[]): Restore {
+   const out: Restore = { kind: 'profiles', entries: [], profiles: [], skipped, refused: [], modded: [] };
++  const nfsu1 = files.filter(e => nfsu1ProfileName(e.path) !== null);
++  if (nfsu1.length) {
++    const names = new Map<string, string>();
++    for (const entry of nfsu1) {
++      const name = nfsu1ProfileName(entry.path)!;
++      names.set(lower(name), name);
++      out.entries.push({ ...entry, path: `${NFSU1_PROFILES_DIR}/${entry.path.split('/').pop()}` });
++    }
++    out.profiles = [...names.values()];
++    for (const entry of files) {
++      const match = [...names.keys()].find(name => entry.path === identityPath(name) || entry.path === identityPath(name).slice(NFSU1_PROFILES_DIR.length + 1));
++      if (match) out.entries.push({ ...entry, path: identityPath(match) });
++      else if (!nfsu1.includes(entry)) out.skipped.push(entry.path);
++    }
++    return out;
++  }
+   const found = new Map<string, FileIn & { name: string }>();
+   const covers: (FileIn & { profile: string; cover: string })[] = [];
+   for (const e of files) {
+@@ -184,6 +213,31 @@
+  * AUTOSAVE_SEEN, so the page's Autosave comes to them as to new profiles.
+  */
+ export async function addProfiles(fs: RenameFiles, r: Restore) {
++  if (r.entries.some(e => e.path.startsWith(`${NFSU1_PROFILES_DIR}/`))) {
++    const existing = await fs.listFiles(), names = new Map<string, string>();
++    for (const entry of existing) {
++      const name = nfsu1ProfileName(entry.path);
++      if (name) names.set(lower(name), name);
++    }
++    const indexPath = `${NFSU1_PROFILES_DIR}/Profiles.usr`;
++    try { for (const name of nfsu1NamesFromIndex(await fs.readBytes(indexPath))) names.set(lower(name), name); } catch { /* no index yet */ }
++    const incoming = new Set(r.profiles.map(lower));
++    for (const name of r.profiles) names.set(lower(name), name);
++    if (names.size > 255) throw new Error('Too many profiles.');
++    for (const entry of existing) {
++      const name = nfsu1ProfileName(entry.path);
++      if (name && incoming.has(lower(name))) await fs.remove(entry.path);
++    }
++    // An incoming identity overwrites the local one below. Without one (a
++    // sharing export), keep the local credential: it is the only copy.
++    for (const name of r.profiles) names.set(lower(name), name);
++    for (const entry of r.entries) if (entry.path !== indexPath) await fs.writeFile(entry.path, entry.data);
++    const index = new Uint8Array(1 + names.size * 32); index[0] = names.size;
++    let at = 1;
++    for (const name of names.values()) { for (let i = 0; i < name.length; i++) index[at + i] = name.charCodeAt(i); at += 32; }
++    await fs.writeFile(indexPath, index);
++    return;
++  }
+   const names = new Set(r.profiles.map(lower));
+   const written = new Set(r.entries.map(e => e.path.split('/')[1]));
+   const old = new Set<string>();
+@@ -209,6 +263,7 @@
+ export class SavesPanel {
+   /** root: the Saves section; dataPanel: Game data on this PC */
+   constructor(private root: HTMLElement, private dataPanel: HTMLElement, private deps: SavesDeps) {
++    mountOnlinePanel(deps.saveDir);
+     root.querySelector<HTMLButtonElement>('#export')!.onclick = () => void this.doExport();
+     const inp = root.querySelector<HTMLInputElement>('#import')!;
+     inp.onchange = () => { const f = inp.files?.[0]; inp.value = ''; if (f) void this.doImport(f); };
+@@ -225,6 +280,7 @@
+   private counted = 0;                     // the latest count wins (one may start while the data is deleted)
+   private shownState: DownloadState = 'idle';
+   private profiles: Profile[] = [];
++  private editingOnline: string | null = null;
+   /** the profile whose name is being edited; focusName: whose Rename button gets the focus when the list is shown */
+   private renaming: string | null = null;
+   private focusName: string | null = null;
+@@ -241,8 +297,9 @@
+     this.profiles = await listProfiles(this.deps.saveDir, files);
+     const busy = this.deps.busy();
+     // a name being typed stays as it is (the list is shown again when the edit ends)
+-    if (!this.profiles.some(p => p.name === this.renaming)) { this.renaming = null; this.showProfiles(); }
+-    for (const b of this.root.querySelectorAll<HTMLButtonElement>('.profiles .rename-btn, .profiles .renaming [type="submit"]')) b.disabled = busy;
++    if (!this.profiles.some(p => p.name === this.editingOnline)) this.editingOnline = null;
++    if (!this.editingOnline && !this.profiles.some(p => p.name === this.renaming)) { this.renaming = null; this.showProfiles(); }
++    for (const b of this.root.querySelectorAll<HTMLButtonElement>('.profiles .rename-btn, .profiles .renaming [type="submit"], .profiles .online-edit [type="submit"]')) b.disabled = busy;
+     this.root.querySelector<HTMLLabelElement>('.file-btn')!.toggleAttribute('aria-disabled', busy);
+     this.root.querySelector<HTMLInputElement>('#import')!.disabled = busy;
+     this.dataPanel.querySelector<HTMLButtonElement>('#clear-cache')!.disabled = busy;
+@@ -303,12 +360,13 @@
+ 
+   /** The profiles, each with its Rename button, or the name being edited. */
+   private showProfiles() {
++    this.editingOnline = null;
+     const ul = this.root.querySelector('#profiles')!, busy = this.deps.busy();
+     let focus: HTMLElement | null = null;
      ul.replaceChildren();
      if (!this.profiles.length) {
        const li = document.createElement('li'); li.className = 'empty';
@@ -50,7 +169,7 @@
        ul.append(li);
      }
      for (const p of this.profiles) {
-@@ -324,12 +330,10 @@
+@@ -324,12 +382,17 @@
        }
        const n = document.createElement('span'); n.className = 'name'; n.textContent = p.name;
        const m = document.createElement('span'); m.className = 'meta';
@@ -63,7 +182,61 @@
 +      m.textContent = p.files
 +        ? `saved ${new Date(p.mtime).toLocaleString()}, ${fmtBytes(p.size)}`
 +        : 'listed in Profiles.usr; no profile files found yet';
-+      li.append(n, m); ul.append(li);
++      const online = document.createElement('span'); online.className = 'meta'; online.textContent = 'Online name assigned when you connect';
++      void readIdentity(this.deps.saveDir, p.name).then(identity => {
++        if (identity && online.isConnected) online.textContent = `Online: ${identity.name}`;
++      }).catch(() => { if (online.isConnected) online.textContent = 'Online identity needs a restored backup'; });
++      const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'text-btn rename-btn';
++      edit.textContent = 'Online name'; edit.disabled = busy;
++      edit.onclick = () => { edit.disabled = true; void this.editOnlineName(li, p.name); };
++      li.append(n, m, online, edit); ul.append(li);
      }
      this.focusName = null;
      if (focus) { focus.focus(); if (focus instanceof HTMLInputElement) focus.select(); }
+@@ -356,6 +419,37 @@
+     return { form, input };
+   }
+ 
++  private async editOnlineName(li: HTMLLIElement, profile: string): Promise<void> {
++    if (this.deps.busy()) return;
++    this.editingOnline = profile;
++    const form = document.createElement('form'); form.className = 'row online-edit';
++    const input = document.createElement('input'); input.type = 'text'; input.maxLength = 12;
++    input.pattern = '[A-Za-z0-9_-]{1,12}'; input.required = true; input.autocomplete = 'off'; input.spellcheck = false;
++    input.setAttribute('aria-label', `Online name for ${profile}`);
++    input.value = (await readIdentity(this.deps.saveDir, profile).catch(() => null))?.name ?? profile;
++    const save = document.createElement('button'); save.type = 'submit'; save.className = 'btn'; save.textContent = 'Save';
++    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'text-btn'; cancel.textContent = 'Cancel';
++    const message = document.createElement('p'); message.className = 'msg'; message.setAttribute('role', 'status');
++    message.textContent = 'Up to 12 letters, digits, _ or -. Your career name stays the same.';
++    cancel.onclick = () => this.showProfiles();
++    form.append(input, save, cancel); li.append(form, message); input.focus(); input.select();
++    form.onsubmit = event => {
++      event.preventDefault();
++      if (this.deps.busy() || save.disabled || !form.reportValidity()) return;
++      save.disabled = true; cancel.disabled = true; input.disabled = true;
++      void this.write((async () => {
++        try {
++          const current = await ensureIdentity(this.deps.saveDir, profile);
++          const identity = input.value === current.name ? current : await renameOnline(this.deps.saveDir, profile, input.value);
++          this.msg(`Online name: ${identity.name}.`); this.showProfiles();
++        } catch (error) {
++          message.textContent = error instanceof Error ? error.message : 'Could not change the online name.';
++          save.disabled = false; cancel.disabled = false; input.disabled = false;
++        }
++      })());
++    };
++  }
++
+   private endRename(name: string) { this.renaming = null; this.focusName = name; this.showProfiles(); }
+ 
+   private async doRename(from: string, to: string) {
+@@ -384,7 +478,7 @@
+ 
+   private async doExport() {
+     try {
+-      const e = await exportSaves(this.deps.saveDir);
++      const e = await exportSaves(this.deps.saveDir, this.root.querySelector<HTMLInputElement>('#export-online')?.checked ?? true);
+       downloadBlob(e.zip as BlobPart, e.name, 'application/zip');
+       this.msg(`Downloaded ${e.name}: ${e.files} files, ${fmtBytes(e.zip.length)}.` + (e.shotBytes > MAX_SHOTS
+         ? ` It holds ${fmtBytes(e.shotBytes)} of screenshots: a restore keeps the saves and settings and only the first ${fmtBytes(MAX_SHOTS)} of screenshots.` : ''));

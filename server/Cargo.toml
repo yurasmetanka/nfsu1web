@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
 futures-util = "0.3.34"
@@ -12,6 +13,7 @@ hex = "0.4.3"
 mime_guess = "2.0.5"
 percent-encoding = "2.3.2"
 rand = "0.9"
+rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"

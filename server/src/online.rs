@@ -6,6 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use std::sync::Arc;
+use crate::store::{Store, Player};
 
 pub const ONLINE_VIP: u32 = u32::from_be_bytes([10, 77, 0, 1]);
 
@@ -30,14 +32,23 @@ const MAX_USERS: usize = 16 * 1024;
 const MAIN_ROOM_CAPACITY: u32 = 128;
 const USER_ROOM_CAPACITY: u32 = 16;
 const CONNECTION_IDLE: Duration = Duration::from_secs(120);
+/// A repeated start for the same game within this window is ignored.
+const DUPLICATE_START: Duration = Duration::from_secs(10);
 
-const NEWS: &str =
-    "Welcome to NFSU1 browser Online.\nModify docs/online-protocol.md notes as needed.";
+const NEWS: &str = "Welcome to NFSU1 Online.";
 /// nfsuserver GetPlayerStat: 35 hex CSV fields (all/circ/sprint/drag/drift × 7).
-const DEFAULT_STAT: &str = "3e8,a,2,0,1e240,1e240,3e8,3e8,a,2,0,1e240,1e240,3e8,3e8,a,2,0,1e240,1e240,3e8,3e8,a,2,0,1e240,1e240,3e8,3e8,a,2,0,1e240,1e240,3e8";
+const DEFAULT_STAT: &str = "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0";
 const SKEY: &str = "SKEY=$37940faf2a8d1381a3b7d0d2f570e6a7";
 
 pub struct OnlineHost {
+    store: Option<Arc<Store>>,
+    identities: HashMap<u32, Player>,
+    active_races: HashMap<u32, ActiveRace>,
+    /// Race each peer last reported, so a repeated `rank` gets the stored
+    /// outcome instead of a rejection.
+    reported: HashMap<u32, i64>,
+    /// Native 35-field stat strings by player ID, refreshed on bind/accept.
+    stats: HashMap<i64, String>,
     conns: HashMap<ConnKey, Conn>,
     /// username → personas (max 4), in-memory "DB".
     users: HashMap<String, Vec<String>>,
@@ -108,6 +119,27 @@ struct ConnInfo {
     uid: u32,
     car: String,
     game_id: u32,
+    stat: String,
+}
+
+#[derive(Clone)]
+struct ActiveRace {
+    id: i64,
+    game_id: u32,
+    started: Instant,
+    auth: String,
+    when: u64,
+    mode: u8,
+    track: u16,
+    direction: u8,
+    laps: u8,
+    players: Vec<(i64,String)>,
+}
+
+enum RaceStart {
+    Recorded(ActiveRace),
+    Unrecorded,
+    Duplicate,
 }
 
 impl OnlineHost {
@@ -127,6 +159,11 @@ impl OnlineHost {
             id += 1;
         }
         Self {
+            store: None,
+            identities: HashMap::new(),
+            active_races: HashMap::new(),
+            reported: HashMap::new(),
+            stats: HashMap::new(),
             conns: HashMap::new(),
             users: HashMap::new(),
             rooms,
@@ -134,6 +171,35 @@ impl OnlineHost {
             next_user_id: 1,
             next_game_id: 1,
         }
+    }
+
+    pub fn persistent(store: Arc<Store>) -> Self {
+        let mut host = Self::new();
+        host.store = Some(store);
+        host
+    }
+
+    /// Re-binding the same player keeps lobby and race state, including the
+    /// name the game already uses (a rename applies on the next connection,
+    /// so race reports keep matching). A different player resets the address.
+    pub fn bind_identity(&mut self, peer: u32, player: Player) -> Vec<Vec<u8>> {
+        if self.identities.get(&peer).is_some_and(|p| p.id == player.id) {
+            return Vec::new();
+        }
+        let replies = self.disconnect_peer(peer);
+        let id = player.id;
+        self.identities.insert(peer, player);
+        self.refresh_stats(id);
+        replies
+    }
+
+    pub fn presence(&self) -> serde_json::Value {
+        serde_json::json!(self.identities.iter().map(|(vip,p)| {
+            let connection = self.conns.iter().find(|(k,c)| k.peer == *vip && c.persona.is_some());
+            serde_json::json!({"player_id":p.id,"name":p.name,
+                "room":connection.and_then(|(_,c)|c.room_id).and_then(|id|self.rooms.iter().find(|r|r.id==id)).map(|r|&r.name),
+                "in_race":self.active_races.contains_key(vip)})
+        }).collect::<Vec<_>>())
     }
 
     fn room_list_msgs(&self, peer: u32, sport: u16, dport: u16, cid: u32) -> Vec<Vec<u8>> {
@@ -174,6 +240,10 @@ impl OnlineHost {
             return icmp_echo_reply(peer, &frame[F_DATA + LAN_HDR..]);
         }
         if kind != KIND_LAN_TCP {
+            return Vec::new();
+        }
+
+        if self.store.is_some() && !self.identities.contains_key(&peer) {
             return Vec::new();
         }
 
@@ -275,6 +345,17 @@ impl OnlineHost {
             out.extend(self.close_connection(key));
         }
         out.retain(|frame| u32::from_be_bytes(frame[8..12].try_into().unwrap()) != peer);
+        if let Some(player) = self.identities.remove(&peer) {
+            self.stats.remove(&player.id);
+        }
+        self.reported.remove(&peer);
+        // Only a participant who never reported abandons the race: consensus
+        // needs every report, so the race can no longer be accepted.
+        if let (Some(store), Some(race)) = (&self.store, self.active_races.remove(&peer)) {
+            if let Err(error) = store.finish_race(race.id) {
+                eprintln!("[online] finish disconnected race: {error}");
+            }
+        }
         out
     }
 
@@ -439,12 +520,15 @@ impl OnlineHost {
             return self.handle_pers(key, cmd);
         }
         if name.starts_with("news") {
+            let news = self.store.as_ref().and_then(|store|store.news_entries(false).ok())
+                .filter(|items|!items.is_empty()).map(|items|items.iter().map(|n|format!("{}\n{}",n.title,n.body)).collect::<Vec<_>>().join("\n\n"))
+                .unwrap_or_else(||NEWS.into());
             return vec![tcp_data(
                 peer,
                 dport,
                 sport,
                 cid,
-                &make_command("newsnew0", &[NEWS]),
+                &make_command("newsnew0", &[&news]),
             )];
         }
         if name.starts_with("auxi") {
@@ -459,7 +543,7 @@ impl OnlineHost {
                 &make_command(
                     "sele",
                     &[
-                        "GAMES=1", "ROOMS=1", "USERS=1", "MESGS=1", "RANKS=0", "MORE=1", "SLOTS=36",
+                        "GAMES=1", "ROOMS=1", "USERS=1", "MESGS=1", "RANKS=1", "MORE=1", "SLOTS=36",
                     ],
                 ),
             )];
@@ -500,13 +584,7 @@ impl OnlineHost {
             return self.handle_snap(key, cmd);
         }
         if name.starts_with("rank") {
-            return vec![tcp_data(
-                peer,
-                dport,
-                sport,
-                cid,
-                &make_command("rank", &["RANK=Unranked", "TIME=866"]),
-            )];
+            return self.handle_rank(key, cmd);
         }
 
         eprintln!("[online] unhandled {name:?} ({} bytes)", cmd.len());
@@ -531,6 +609,10 @@ impl OnlineHost {
     }
 
     fn handle_acct(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
+        if let Some(player) = self.identities.get(&key.peer) {
+            return vec![tcp_data(key.peer,key.dport,key.sport,key.cid,
+                &make_command("acct", &[&format!("NAME={}",player.name),&format!("PERSONAS={}",player.name),"AGE=24"]))];
+        }
         let uid = self.conns.get(&key).map(|c| c.user_id).unwrap_or(1);
         let user = extract_name(cmd).unwrap_or_else(|| format!("p{uid}"));
         if user.is_empty() || user.len() > 16 {
@@ -569,7 +651,11 @@ impl OnlineHost {
 
     fn handle_auth(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
         let uid = self.conns.get(&key).map(|c| c.user_id).unwrap_or(1);
-        let user = extract_name(cmd).unwrap_or_else(|| format!("p{uid}"));
+        let user = self.identities.get(&key.peer).map(|p|p.name.clone())
+            .unwrap_or_else(|| extract_name(cmd).unwrap_or_else(|| format!("p{uid}")));
+        if let Some(player) = self.identities.get(&key.peer) {
+            if let Some(c) = self.conns.get_mut(&key) { c.user_id = player.id as u32; }
+        }
         if !self.reserve_user(&user) {
             return self.reset_connection(key);
         }
@@ -616,6 +702,7 @@ impl OnlineHost {
     }
 
     fn handle_cper(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
+        if self.store.is_some() { return self.handle_pers(key,cmd); }
         let persona = extract_name(cmd).unwrap_or_else(|| "Player".into());
         if persona.is_empty() || persona.len() > 16 {
             return vec![tcp_data(
@@ -673,6 +760,7 @@ impl OnlineHost {
     }
 
     fn handle_dper(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
+        if self.store.is_some() { return Vec::new(); }
         let persona = field_at(cmd, 17).unwrap_or_default();
         if let Some(c) = self.conns.get(&key) {
             if let Some(user) = c.user.clone() {
@@ -696,7 +784,8 @@ impl OnlineHost {
     }
 
     fn handle_pers(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
-        let persona = extract_name(cmd).unwrap_or_else(|| "Player".into());
+        let persona = self.identities.get(&key.peer).map(|p|p.name.clone())
+            .unwrap_or_else(||extract_name(cmd).unwrap_or_else(|| "Player".into()));
         if let Some(c) = self.conns.get_mut(&key) {
             c.persona = Some(persona.clone());
         }
@@ -860,7 +949,7 @@ impl OnlineHost {
                     "F=HU",
                     &format!("A={}", info.addr),
                     "P=223",
-                    &format!("S={DEFAULT_STAT}"),
+                    &format!("S={}", info.stat),
                     &format!("X={}", info.car),
                     "G=0",
                     "T=1",
@@ -967,6 +1056,15 @@ impl OnlineHost {
         if let Some(target) = target {
             if let Some(tk) = self.find_conn_by_name(&target) {
                 let ti = self.conn_info(tk);
+                // Invites and refusals are game control, not chat: never log
+                // or block them. Ordinary chat is recorded before relay.
+                if !is_challenge {
+                    let recipient = self.identities.get(&tk.peer).map(|p| p.id);
+                    if let Err(error) = self.record_chat(key, recipient, "private", &text, &[]) {
+                        out.extend(self.chat_refused(key, &error));
+                        return out;
+                    }
+                }
                 out.push(tcp_data(
                     tk.peer,
                     tk.dport,
@@ -1005,6 +1103,20 @@ impl OnlineHost {
                 eprintln!("[online] mesg PRIV={target}: user not found");
             }
         } else if let Some(rid) = self.conns.get(&key).and_then(|c| c.room_id) {
+            let room = self.rooms.iter().find(|r| r.id == rid);
+            let name = room.map(|r| r.name.clone()).unwrap_or_default();
+            let audience: Vec<i64> = room
+                .map(|r| {
+                    r.members
+                        .iter()
+                        .filter_map(|k| self.identities.get(&k.peer).map(|p| p.id))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Err(error) = self.record_chat(key, None, &name, &text, &audience) {
+                out.extend(self.chat_refused(key, &error));
+                return out;
+            }
             let msg = make_command(
                 "+msg",
                 &["F=U", &format!("T={text}"), &format!("N={}", info.persona)],
@@ -1012,6 +1124,43 @@ impl OnlineHost {
             out.extend(self.broadcast_room(rid, &msg));
         }
         out
+    }
+
+    /// Persist chat as moderation evidence. Fails closed: a message that
+    /// cannot be recorded (muted sender, database failure) is not relayed.
+    fn record_chat(
+        &self,
+        key: ConnKey,
+        recipient: Option<i64>,
+        room: &str,
+        text: &str,
+        audience: &[i64],
+    ) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let sender = self.identities.get(&key.peer).ok_or("unauthenticated sender")?;
+        let id = store.add_message(sender.id, recipient, room, text)?;
+        if !audience.is_empty() {
+            store.message_audience(id, audience)?;
+        }
+        Ok(())
+    }
+
+    fn chat_refused(&self, key: ConnKey, error: &str) -> Vec<Vec<u8>> {
+        eprintln!("[online] chat refused: {error}");
+        let notice = if error.contains("restricted") {
+            "Your chat is restricted."
+        } else {
+            "Message not sent."
+        };
+        vec![tcp_data(
+            key.peer,
+            key.dport,
+            key.sport,
+            key.cid,
+            &make_command("+msg", &["F=U", &format!("T={notice}"), "N=Server"]),
+        )]
     }
 
     fn handle_gcre(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
@@ -1278,31 +1427,278 @@ impl OnlineHost {
             ),
         )];
 
-        // Hardcoded leaderboard stand-ins (indices 1–5 = overall / modes).
-        let fake = [("Racer1", 1u32), ("Racer2", 2u32), ("nfsu1", 3u32)];
-        for (name, ind) in fake {
-            let s = match index {
-                1 => format!("S={ind:x},a,2,0,1e240,1e240,3e8"),
-                2 => format!("S=,,,,,,,{ind:x},a,2,0,1e240,1e240,3e8"),
-                3 => format!("S=,,,,,,,,,,,,,,{ind:x},a,2,0,1e240,1e240,3e8"),
-                4 => format!("S=,,,,,,,,,,,,,,,,,,,,,{ind:x},a,2,0,1e240,1e240,3e8"),
-                5 => format!("S=,,,,,,,,,,,,,,,,,,,,,,,,,,,,{ind:x},a,2,0,1e240,1e240,3e8"),
-                _ => format!("S={ind:x},0,0"), // track stars stub
-            };
+        if let Some((mode, track)) = track_board(index) {
+            return out.into_iter().chain(self.track_snap(key, mode, track)).collect();
+        }
+        let entries = match (&self.store, index) {
+            (Some(store), 1..=5) => store
+                .leaderboard((index - 1) as u8, range.min(100), start)
+                .unwrap_or_else(|error| {
+                    eprintln!("[online] leaderboard: {error}");
+                    Vec::new()
+                }),
+            _ => Vec::new(),
+        };
+        let lead = ",".repeat(7 * (index.saturating_sub(1) as usize));
+        for (offset, player) in entries.iter().enumerate() {
+            let rank = start as usize + offset + 1;
+            let s = format!(
+                "S={lead}{rank:x},{:x},{:x},{:x},0,0,0",
+                player.wins, player.losses, player.dnfs
+            );
             out.push(tcp_data(
                 key.peer,
                 key.dport,
                 key.sport,
                 key.cid,
-                &make_command("+snp", &[&format!("N={name}"), &s]),
+                &make_command("+snp", &[&format!("N={}", player.name), &s]),
             ));
         }
         out
     }
 
-    fn start_game(&self, room_idx: usize, gidx: usize) -> Vec<Vec<u8>> {
-        let room = &self.rooms[room_idx];
+    /// `+snp` rows for a per-track board: `S=value,direction,car` in hex,
+    /// value being the best lap in milliseconds or the drift score.
+    fn track_snap(&self, key: ConnKey, mode: u8, track: u16) -> Vec<Vec<u8>> {
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        let rows = store
+            .track_leaderboard(mode, &track.to_string())
+            .unwrap_or_else(|error| {
+                eprintln!("[online] track leaderboard {track}: {error}");
+                Vec::new()
+            });
+        rows.iter()
+            .map(|row| {
+                let s = format!("S={:x},{:x},{:x}", row.value, row.direction, row.car);
+                tcp_data(
+                    key.peer,
+                    key.dport,
+                    key.sport,
+                    key.cid,
+                    &make_command("+snp", &[&format!("N={}", row.name), &s]),
+                )
+            })
+            .collect()
+    }
+
+    /// 35 hex fields: overall/circuit/sprint/drag/drift × (Rating, Wins,
+    /// Loses, Disc, REP, OppsREP, OppsRating). Rating is the leaderboard
+    /// position (0 when unranked); REP and opponent averages are not modelled.
+    fn stat_csv(store: &Store, player_id: i64) -> String {
+        (0..=4)
+            .map(|mode| match (store.stats(player_id, mode), store.rating(player_id, mode)) {
+                (Ok(s), Ok(rating)) => format!(
+                    "{:x},{:x},{:x},{:x},0,0,0",
+                    rating.unwrap_or(0),
+                    s.wins,
+                    s.losses,
+                    s.dnfs
+                ),
+                (Err(error), _) | (_, Err(error)) => {
+                    eprintln!("[online] stats for {player_id}: {error}");
+                    "0,0,0,0,0,0,0".into()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn refresh_stats(&mut self, player_id: i64) {
+        if let Some(store) = &self.store {
+            let csv = Self::stat_csv(store, player_id);
+            self.stats.insert(player_id, csv);
+        }
+    }
+
+    fn handle_rank(&mut self, key: ConnKey, cmd: &[u8]) -> Vec<Vec<u8>> {
+        let reporter = self.identities.get(&key.peer).map(|p| p.id);
+        // Whatever the outcome, this peer's report for the race is final; a
+        // later disconnect must not mark the race incomplete for the others.
+        let race = self.active_races.remove(&key.peer);
+        let status = match (race, self.reported.get(&key.peer).copied(), &self.store) {
+            // A repeated report: answer with the race's current outcome.
+            (None, Some(race_id), Some(store)) => store.race_status(race_id).unwrap_or_else(|error| {
+                eprintln!("[online] race status: {error}");
+                "rejected".into()
+            }),
+            (race, _, _) => self.report_race(key, reporter, race, cmd),
+        };
+        if let (Some(store), Some(player)) = (&self.store, reporter) {
+            if let Err(error) = store.presence(player, &key.peer.to_string(), "lobby") {
+                eprintln!("[online] presence: {error}");
+            }
+        }
+        // Native completion needs `rank` even for rejected data, otherwise its
+        // return-to-lobby state keeps waiting. Only accepted DB rows rank.
+        vec![tcp_data(
+            key.peer,
+            key.dport,
+            key.sport,
+            key.cid,
+            &make_command("rank", &[&format!("STATUS={status}")]),
+        )]
+    }
+
+    fn report_race(
+        &mut self,
+        key: ConnKey,
+        reporter: Option<i64>,
+        race: Option<ActiveRace>,
+        cmd: &[u8],
+    ) -> String {
+        match self.accept_rank(key, race.as_ref(), cmd) {
+            Ok(status) => {
+                if let Some(race) = &race {
+                    self.reported.insert(key.peer, race.id);
+                }
+                status
+            }
+            Err(error) => {
+                eprintln!("[online] rejected race report: {error}");
+                let Some(store) = &self.store else {
+                    return "rejected".into();
+                };
+                let race_id = race.as_ref().map(|r| r.id);
+                if let Err(log) = store.log_result_rejection(reporter, race_id, &error) {
+                    eprintln!("[online] cannot record rejected report: {log}");
+                }
+                // Consensus needs every participant's valid report; without
+                // this one the race can never be accepted, so release it
+                // rather than leave the other racers waiting on it.
+                if let Some(id) = race_id {
+                    if let Err(error) = store.finish_race(id) {
+                        eprintln!("[online] finish rejected race: {error}");
+                    }
+                }
+                "rejected".into()
+            }
+        }
+    }
+
+    fn accept_rank(
+        &mut self,
+        key: ConnKey,
+        race: Option<&ActiveRace>,
+        cmd: &[u8],
+    ) -> Result<String, String> {
+        let store = self.store.clone().ok_or("Online persistence unavailable")?;
+        let player = self.identities.get(&key.peer).ok_or("Unauthenticated reporter")?;
+        let race = race.ok_or("No race awaiting results")?;
+        let report = crate::reporter::parse_rank(&parse_kv_fields(cmd))?;
+        if report.auth != race.auth
+            || report.when != race.when
+            || report.mode + 1 != race.mode
+            || report.track != race.track
+            || report.direction != race.direction
+            || report.laps != race.laps
+        {
+            return Err("Report does not match the server-issued race".into());
+        }
+        if report.reporter != player.name || report.results.len() != race.players.len() {
+            return Err("Report participants do not match race".into());
+        }
+        let results = normalize_results(race, &report.results)?;
+        let outcome = store.submit_result(player.id, race.id, &results)?;
+        if outcome.status == "accepted" {
+            for (id, _) in &race.players {
+                self.refresh_stats(*id);
+            }
+        }
+        Ok(outcome.status)
+    }
+
+    /// Persist a race and hand out its report nonce. A race that cannot be
+    /// recorded (custom room, unsupported settings, database failure) still
+    /// runs, but no server nonce is issued, so its reports are rejected.
+    fn record_race(&mut self, room: &Room, g: &Game) -> RaceStart {
+        let Some(store) = self.store.clone() else {
+            return RaceStart::Unrecorded;
+        };
+        let duplicate = g.members.iter().any(|key| {
+            self.active_races
+                .get(&key.peer)
+                .is_some_and(|r| r.game_id == g.id && r.started.elapsed() < DUPLICATE_START)
+        });
+        if duplicate {
+            return RaceStart::Duplicate;
+        }
+        // A member still holding an unreported race abandoned it; release it so
+        // the store does not treat the player as busy in a ranked race.
+        for key in &g.members {
+            if let Some(old) = self.active_races.remove(&key.peer) {
+                if let Err(error) = store.finish_race(old.id) {
+                    eprintln!("[online] finish abandoned race: {error}");
+                }
+            }
+        }
+        let decoded = percent_encoding::percent_decode_str(&unquote_tag_string(&g.params))
+            .decode_utf8_lossy()
+            .into_owned();
+        let params: HashMap<_, _> = decoded
+            .split(char::is_whitespace)
+            .filter_map(|field| field.split_once('='))
+            .collect();
+        let number = |name: &str| params.get(name).and_then(|s| s.parse::<u16>().ok());
+        let Some((mode, ranked)) = room_mode(&room.name) else {
+            return RaceStart::Unrecorded;
+        };
+        let track = number("TRACK").unwrap_or(0);
+        let direction = number("DIR").unwrap_or(0);
+        let laps = number("LAPS").unwrap_or(0);
+        let players: Vec<_> = g
+            .members
+            .iter()
+            .filter_map(|key| self.identities.get(&key.peer).map(|p| (p.id, p.name.clone())))
+            .collect();
+        if track == 0 || direction > 1 || laps > 10 || players.len() != g.members.len() {
+            eprintln!("[online] unrecorded race: unsupported settings or participant");
+            return RaceStart::Unrecorded;
+        }
+        // Exclude host address from the record category: the same track and
+        // rules must compare across races hosted on different devices.
+        let settings = serde_json::json!({"direction": direction, "laps": laps}).to_string();
+        let ids: Vec<_> = players.iter().map(|p| p.0).collect();
+        let id = match store.race_start(mode, &track.to_string(), &settings, ranked, &ids) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("[online] unrecorded race: {error}");
+                return RaceStart::Unrecorded;
+            }
+        };
+        let race = ActiveRace {
+            id,
+            game_id: g.id,
+            started: Instant::now(),
+            auth: hex::encode(rand::random::<[u8; 24]>()),
+            when: chrono::Utc::now().timestamp() as u64,
+            mode,
+            track,
+            direction: direction as u8,
+            laps: laps as u8,
+            players,
+        };
+        for key in &g.members {
+            self.reported.remove(&key.peer);
+            self.active_races.insert(key.peer, race.clone());
+            if let Some(p) = self.identities.get(&key.peer) {
+                if let Err(error) = store.presence(p.id, &key.peer.to_string(), "race") {
+                    eprintln!("[online] presence: {error}");
+                }
+            }
+        }
+        RaceStart::Recorded(race)
+    }
+
+    fn start_game(&mut self, room_idx: usize, gidx: usize) -> Vec<Vec<u8>> {
+        let room = self.rooms[room_idx].clone();
         let g = &room.games[gidx];
+        let race = match self.record_race(&room, g) {
+            RaceStart::Duplicate => return Vec::new(),
+            RaceStart::Recorded(race) => Some(race),
+            RaceStart::Unrecorded => None,
+        };
         let rname = room.name.clone();
         let seed: u32 = rand::random();
         let agm = self.agm_fields(&rname, g);
@@ -1312,6 +1708,11 @@ impl OnlineHost {
             let mut fields = agm.clone();
             fields.push(format!("SEED={seed}"));
             fields.push(format!("SELF={}", mi.persona));
+            if let Some(race)=&race {
+                fields.retain(|f|!f.starts_with("WHEN="));
+                fields.push(format!("WHEN={}",race.when));
+                fields.push(format!("AUTH={}",race.auth));
+            }
             let refs: Vec<&str> = fields.iter().map(|s| s.as_str()).collect();
             out.push(tcp_data(
                 mk.peer,
@@ -1501,6 +1902,12 @@ impl OnlineHost {
     }
 
     fn conn_info(&self, key: ConnKey) -> ConnInfo {
+        let stat = self
+            .identities
+            .get(&key.peer)
+            .and_then(|p| self.stats.get(&p.id))
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_STAT.into());
         self.conns
             .get(&key)
             .map(|c| ConnInfo {
@@ -1514,6 +1921,7 @@ impl OnlineHost {
                 uid: c.user_id,
                 car: c.car.clone(),
                 game_id: c.game_id.unwrap_or(0),
+                stat: stat.clone(),
             })
             .unwrap_or_else(|| ConnInfo {
                 persona: "Player".into(),
@@ -1522,6 +1930,7 @@ impl OnlineHost {
                 uid: 1,
                 car: String::new(),
                 game_id: 0,
+                stat,
             })
     }
 
@@ -1539,7 +1948,7 @@ impl OnlineHost {
                     &format!("M={}", info.user),
                     "F=",
                     &format!("A={}", info.addr),
-                    &format!("S={DEFAULT_STAT}"),
+                    &format!("S={}", info.stat),
                     &format!("X={}", info.car),
                     &format!("R={room}"),
                     &format!("RI={room_id}"),
@@ -1572,7 +1981,7 @@ impl OnlineHost {
                     &format!("F={flags}"),
                     &format!("A={}", info.addr),
                     &format!("P={port}"),
-                    &format!("S={DEFAULT_STAT}"),
+                    &format!("S={}", info.stat),
                     &format!("X={}", info.car),
                     &format!("G={}", info.game_id),
                     &format!("T={t}"),
@@ -1608,6 +2017,85 @@ impl OnlineHost {
         }
         fields
     }
+}
+
+/// Global rooms are `{A-H}.{label}`: A–D ranked, E–H unranked, in the order
+/// Circuit, Sprint, Drift, Drag. Returns the store mode (1 Circuit, 2 Sprint,
+/// 3 Drag, 4 Drift). Rooms without that prefix have no known mode.
+fn room_mode(room: &str) -> Option<(u8, bool)> {
+    let bytes = room.as_bytes();
+    if bytes.get(1) != Some(&b'.') {
+        return None;
+    }
+    let letter = *bytes.first()?;
+    let mode = match letter {
+        b'A' | b'E' => 1,
+        b'B' | b'F' => 2,
+        b'C' | b'G' => 4,
+        b'D' | b'H' => 3,
+        _ => return None,
+    };
+    Some((mode, letter <= b'D'))
+}
+
+/// Map native scoreboard rows to participants. Native DNF positions may be
+/// unset: credit no time or score and give a deterministic tail order (by
+/// player ID) so every peer's report is identical.
+/// `snap` indices 6–35 are per-track boards, as in the public nfsuserver:
+/// eight circuits, eight sprints, six drags and eight drift tracks.
+fn track_board(index: u32) -> Option<(u8, u16)> {
+    const DRAG: [u16; 6] = [1201, 1202, 1206, 1207, 1210, 1214];
+    let i = index.checked_sub(6)? as u16;
+    match i {
+        0..=7 => Some((1, 1001 + i)),
+        8..=15 => Some((2, 1102 + i - 8)),
+        16..=21 => Some((3, DRAG[usize::from(i - 16)])),
+        22..=29 => Some((4, 1301 + i - 22)),
+        _ => None,
+    }
+}
+
+fn normalize_results(
+    race: &ActiveRace,
+    native: &[crate::reporter::NativeResult],
+) -> Result<Vec<crate::store::RaceResult>, String> {
+    let mut results = Vec::new();
+    let mut dnfs = Vec::new();
+    for row in native {
+        let id = race
+            .players
+            .iter()
+            .find(|(_, name)| name == &row.name)
+            .map(|p| p.0)
+            .ok_or("Unknown result participant")?;
+        if row.dnf {
+            dnfs.push(id);
+            continue;
+        }
+        results.push(crate::store::RaceResult {
+            player_id: id,
+            position: u32::from(row.position),
+            time_ms: row.time_ms,
+            best_lap_ms: row.best_lap_ms,
+            score: row.score,
+            status: "finished".into(),
+            car: Some(row.car),
+        });
+    }
+    dnfs.sort_unstable();
+    let finishers = results.len();
+    results.extend(dnfs.into_iter().enumerate().map(|(offset, id)| {
+        crate::store::RaceResult {
+            player_id: id,
+            position: (finishers + offset + 1) as u32,
+            time_ms: None,
+            best_lap_ms: None,
+            score: None,
+            status: "dnf".into(),
+            car: None,
+        }
+    }));
+    Ok(results)
 }
 
 fn parse_kv_fields(cmd: &[u8]) -> HashMap<String, String> {
@@ -2373,7 +2861,7 @@ mod tests {
     }
 
     #[test]
-    fn snap_returns_ack_and_snp_rows() {
+    fn snap_without_results_returns_only_ack() {
         let mut host = OnlineHost::new();
         let peer = u32::from_be_bytes([10, 77, 0, 4]);
         let sport = 40002u16;
@@ -2382,11 +2870,181 @@ mod tests {
         let snap = make_command("snap", &["INDEX=1", "CHAN=0", "START=0", "RANGE=100"]);
         let replies = host.on_frame(&lan_tcp(peer, sport, PORT_LOBBY, TCP_DATA, cid, &snap));
         let names = reply_cmds(&replies);
-        assert!(names.iter().any(|n| n.starts_with("snap")), "{names:?}");
-        assert!(
-            names.iter().filter(|n| n.starts_with("+snp")).count() >= 1,
-            "{names:?}"
+        assert_eq!(names, ["snap"]);
+    }
+
+    const A: u32 = u32::from_be_bytes([10, 77, 0, 20]);
+    const B: u32 = u32::from_be_bytes([10, 77, 0, 21]);
+
+    fn send(host: &mut OnlineHost, peer: u32, cmd: &[u8]) -> Vec<Vec<u8>> {
+        host.on_frame(&lan_tcp(peer, 42000, PORT_LOBBY, TCP_DATA, peer, cmd))
+    }
+
+    fn positional(command: &str, value: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 17];
+        b[..4].copy_from_slice(command.as_bytes());
+        b.extend_from_slice(value.as_bytes());
+        b.push(0);
+        let len = b.len() as u32;
+        b[8..12].copy_from_slice(&len.to_be_bytes());
+        b
+    }
+
+    /// Fields of the first reply named `name` addressed to `peer`.
+    fn reply_fields(replies: &[Vec<u8>], peer: u32, name: &str) -> Option<HashMap<String, String>> {
+        replies
+            .iter()
+            .filter(|r| r.len() > F_DATA + LAN_HDR && r[F_DATA] == TCP_DATA)
+            .filter(|r| u32::from_be_bytes(r[8..12].try_into().unwrap()) == peer)
+            .map(|r| &r[F_DATA + LAN_HDR..])
+            .find(|cmd| cmd_name(cmd) == name)
+            .map(parse_kv_fields)
+    }
+
+    /// Two authenticated players in the ranked circuit lobby.
+    fn lobby() -> (OnlineHost, Arc<Store>, i64, i64) {
+        let store = Arc::new(Store::open(":memory:").unwrap());
+        let mut host = OnlineHost::persistent(store.clone());
+        let mut ids = Vec::new();
+        for (peer, name) in [(A, "Alpha"), (B, "Bravo")] {
+            let id = store.identity(name, None).unwrap().player_id;
+            host.bind_identity(peer, store.player(id).unwrap());
+            host.on_frame(&lan_tcp(peer, 42000, PORT_LOBBY, TCP_SYN, peer, &[]));
+            send(&mut host, peer, &make_command("pers", &["NAME=Spoofed"]));
+            send(&mut host, peer, &make_command("move", &["NAME=\"A.Main Lobby\""]));
+            ids.push(id);
+        }
+        (host, store, ids[0], ids[1])
+    }
+
+    fn start_race(host: &mut OnlineHost) -> (String, String) {
+        let gcre = make_command(
+            "gcre",
+            &[
+                "NAME=Race",
+                "ROOM=\"A.Main Lobby\"",
+                "MAXSIZE=4",
+                "MINSIZE=2",
+                "SYSFLAGS=0",
+                "PARAMS=TRACK%3d1001%0aDIR%3d0%0aLAPS%3d3",
+            ],
         );
+        send(host, A, &gcre);
+        send(host, B, &positional("gjoi", "Race"));
+        let replies = send(host, A, &positional("gsta", "Race"));
+        let ses = reply_fields(&replies, B, "+ses").expect("+ses");
+        assert_eq!(ses["SELF"], "Bravo");
+        (ses["AUTH"].clone(), ses["WHEN"].clone())
+    }
+
+    fn rank(auth: &str, when: &str, reporter: u8) -> Vec<u8> {
+        let laps = 3usize;
+        let block = 58 + 8 * laps;
+        let mut bytes = vec![0; 7 + 2 * block];
+        bytes[..7].copy_from_slice(&[2, 0, reporter, 0x03, 0xe9, 0, laps as u8]);
+        for i in 0..2 {
+            let b = &mut bytes[7 + i * block..7 + (i + 1) * block];
+            b[0] = i as u8;
+            b[2] = i as u8 + 1;
+            b[3] = 1;
+            b[8..12].copy_from_slice(&(100.25f32 + i as f32).to_bits().to_be_bytes());
+            b[12..16].copy_from_slice(&30.5f32.to_bits().to_be_bytes());
+        }
+        use base64::Engine;
+        let resu = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let names = ["Alpha", "Bravo"];
+        make_command(
+            "rank",
+            &[
+                &format!("AUTH={auth}"),
+                &format!("WHEN={when}"),
+                &format!("REPT={}", names[reporter as usize]),
+                "NAME0=Alpha",
+                "NAME1=Bravo",
+                &format!("RESU={resu}"),
+            ],
+        )
+    }
+
+    #[test]
+    fn persistent_host_ignores_unauthenticated_peers() {
+        let (mut host, _, _, _) = lobby();
+        let stranger = u32::from_be_bytes([10, 77, 0, 99]);
+        let syn = lan_tcp(stranger, 42000, PORT_LOBBY, TCP_SYN, 1, &[]);
+        assert!(host.on_frame(&syn).is_empty());
+        // Authenticated players use their server-assigned name, not `pers`.
+        assert_eq!(host.conn_info(ConnKey { peer: A, sport: 42000, dport: PORT_LOBBY, cid: A }).persona, "Alpha");
+    }
+
+    #[test]
+    fn native_reports_reach_consensus_after_reporter_leaves() {
+        let (mut host, store, alpha, _) = lobby();
+        let (auth, when) = start_race(&mut host);
+        let race = host.active_races[&A].id;
+        store.backdate_race(race, 300);
+
+        let first = send(&mut host, A, &rank(&auth, &when, 0));
+        assert_eq!(reply_fields(&first, A, "rank").unwrap()["STATUS"], "pending");
+        // Reporting, then closing the tab, must not abandon the race.
+        host.disconnect_peer(A);
+        let second = send(&mut host, B, &rank(&auth, &when, 1));
+        assert_eq!(reply_fields(&second, B, "rank").unwrap()["STATUS"], "accepted");
+        assert_eq!(store.stats(alpha, 1).unwrap().wins, 1);
+
+        // A repeated report gets the stored outcome and changes nothing.
+        let retry = send(&mut host, B, &rank(&auth, &when, 1));
+        assert_eq!(reply_fields(&retry, B, "rank").unwrap()["STATUS"], "accepted");
+        assert_eq!(store.dashboard().unwrap()["rejected_results"], 0);
+        assert_eq!(store.stats(alpha, 1).unwrap().wins, 1);
+
+        let snap = make_command("snap", &["INDEX=2", "CHAN=0", "START=0", "RANGE=100"]);
+        let rows = send(&mut host, B, &snap);
+        let row = reply_fields(&rows, B, "+snp").unwrap();
+        assert_eq!((row["N"].as_str(), row["S"].as_str()), ("Alpha", ",,,,,,,1,1,0,0,0,0,0"));
+
+        // Index 6 is the Market Street (1001) circuit board: best lap in ms.
+        let snap = make_command("snap", &["INDEX=6", "CHAN=0", "START=0", "RANGE=10"]);
+        let rows = send(&mut host, B, &snap);
+        let row = reply_fields(&rows, B, "+snp").unwrap();
+        assert_eq!((row["N"].as_str(), row["S"].as_str()), ("Alpha", "7724,0,0"));
+    }
+
+    #[test]
+    fn forged_report_is_rejected_and_logged() {
+        let (mut host, store, _, bravo) = lobby();
+        let (_, when) = start_race(&mut host);
+        let race = host.active_races[&B].id;
+        let forged = send(&mut host, B, &rank("not-the-nonce", &when, 1));
+        assert_eq!(reply_fields(&forged, B, "rank").unwrap()["STATUS"], "rejected");
+        assert_eq!(store.dashboard().unwrap()["rejected_results"], 1);
+        // The race can no longer reach consensus, so it must not keep the
+        // other racer waiting (or blocked from new ranked races).
+        assert_eq!(store.race_detail(race).unwrap()["status"], "incomplete");
+        assert_eq!(store.stats(bravo, 0).unwrap().races, 0);
+    }
+
+    #[test]
+    fn unreported_race_is_abandoned_on_disconnect() {
+        let (mut host, store, _, _) = lobby();
+        start_race(&mut host);
+        let race = host.active_races[&A].id;
+        host.disconnect_peer(B);
+        assert_eq!(store.race_detail(race).unwrap()["status"], "incomplete");
+    }
+
+    #[test]
+    fn chat_is_recorded_and_muted_players_are_not_relayed() {
+        let (mut host, store, alpha, bravo) = lobby();
+        let replies = send(&mut host, B, &make_command("mesg", &["TEXT=hello"]));
+        assert_eq!(reply_fields(&replies, A, "+msg").unwrap()["N"], "Bravo");
+        // The recorded, visible message is captured as report evidence.
+        store.report(alpha, bravo, "abuse", None).unwrap();
+        assert_eq!(store.admin_reports(0).unwrap()[0]["evidence"][0]["context"][0]["body"], "hello");
+
+        store.moderate("admin", bravo, "mute", chrono::Utc::now().timestamp() + 300, "spam").unwrap();
+        let replies = send(&mut host, B, &make_command("mesg", &["TEXT=again"]));
+        assert!(reply_fields(&replies, A, "+msg").is_none());
+        assert_eq!(reply_fields(&replies, B, "+msg").unwrap()["N"], "Server");
     }
 
     #[test]

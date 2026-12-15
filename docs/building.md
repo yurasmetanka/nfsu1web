@@ -39,5 +39,6 @@ modified car records. It restores the verified stock table in the overlay,
 leaves original files intact, and selects the overlay when serving the game.
 
 See [settings and optional fonts](settings.md) for browser controls and the HD
-font importer. Run `J=8 ./build.sh` to use more compile jobs. Keep
+font importer. [The persistent Online service](online-service.md) covers the
+Online database, admin token and HTTP API. Run `J=8 ./build.sh` to use more compile jobs. Keep
 `work/`, `gen/`, and game files out of Git.

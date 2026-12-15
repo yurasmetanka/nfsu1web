@@ -700,6 +700,8 @@ mod tests {
         let state = crate::handlers::AppState {
             config: Arc::new(remote),
             lan: crate::lan::LanSwitch::new(4),
+            store: Arc::new(crate::store::Store::open(std::path::Path::new(":memory:")).unwrap()),
+            admin_token: Arc::new(None),
         };
         for (method, path, status, location) in [
             (Method::GET, format!("/game.wasm?v={hash}"), StatusCode::TEMPORARY_REDIRECT, Some("https://assets.example/releases/release-1/game.wasm")),

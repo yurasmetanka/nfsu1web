@@ -14,6 +14,7 @@
       <button type="button" data-screen="options" aria-controls="screen-options"><span class="nav-index">02</span><span>Options</span><span class="nav-arrow" aria-hidden="true">›</span></button>
       <button type="button" data-screen="controls" aria-controls="screen-controls"><span class="nav-index">03</span><span>Controls</span><span class="nav-arrow" aria-hidden="true">›</span></button>
       <button type="button" data-screen="storage" aria-controls="screen-storage"><span class="nav-index">04</span><span>Game data</span><span class="nav-arrow" aria-hidden="true">›</span></button>
+      <button type="button" data-screen="online" aria-controls="screen-online"><span class="nav-index">05</span><span>Online</span><span class="nav-arrow" aria-hidden="true">›</span></button>
     </nav>
   </aside>
 
@@ -82,6 +83,8 @@
         <h2 id="saves-title">Save data</h2>
         <ul class="profiles" id="profiles" aria-label="Profiles in this browser"></ul>
         <p class="hint">Back up your game saves and settings in one ZIP file.</p>
+        <label class="hint"><input type="checkbox" id="export-online" checked> Include online accounts for moving to another device</label>
+        <p class="hint">Anyone with an included account can use it. Uncheck this when sharing saves.</p>
         <div class="row">
           <button type="button" class="btn" id="export">Download backup</button>
           <label class="btn file-btn">Restore backup<input type="file" id="import"></label>
@@ -92,6 +95,24 @@
       <p class="screen-note">Game data is cached in this browser. Clearing browser site data can also remove your local settings and saves.</p>
     </div>
 
+    <div class="menu-screen" id="screen-online" data-menu-screen="online" hidden>
+      <section class="panel online-panel" id="online-panel" aria-labelledby="community-title">
+        <div class="row"><h2 id="community-title">Online</h2><button type="button" class="text-btn" id="online-refresh">Refresh</button></div>
+        <h3>News</h3><div id="online-news" aria-live="polite">Loading…</div>
+        <div class="row"><h3>Leaderboard</h3><label>Mode <select id="online-mode"><option value="0">Overall</option><option value="1">Circuit</option><option value="2">Sprint</option><option value="3">Drag</option><option value="4">Drift</option></select></label></div>
+        <div id="online-board" aria-live="polite"></div>
+        <h3>Your records</h3>
+        <label>Driver profile <select id="online-profile"></select></label>
+        <p id="online-stats" role="status"></p><div id="online-records"></div>
+        <h3>Report a player</h3>
+        <form id="online-report">
+          <label>Online name <input type="text" name="target_name" maxlength="12" required autocomplete="off"></label>
+          <label>What happened? <textarea name="reason" maxlength="2000" rows="3" required></textarea></label>
+          <button type="submit" class="btn">Send report</button>
+        </form>
+        <p id="online-report-status" class="msg" role="status"></p>
+      </section>
+    </div>
   </div>
   <div hidden>{{LEGACY}}</div>
   <footer class="foot"><p>Fan project · Not affiliated with Electronic Arts</p></footer>

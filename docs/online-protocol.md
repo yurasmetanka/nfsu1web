@@ -159,3 +159,49 @@ payload reply required.
 Language help for the player list: pad to move highlight, **pad right** toggles
 Created Games List, **Select** opens the action pop-up for the highlighted
 player (`ONLINE_SEND_CHALLENGE`, etc.).
+
+## Native race reports
+
+Race results use the lobby's **`rank` command**, rather than a separate HTTP
+score submission or the virtual reporter port. PC 1.4 serializes the race in
+`0x43c300`, encodes it with Base64 at `0x5ab2b0`, and submits it through
+`0x54b4e0`. The handwritten decoder is `server/src/reporter.rs`; no generated
+game code is part of that module. Validation, consensus and storage are
+described in [online-service.md](online-service.md).
+
+The server supplies a fresh `AUTH` nonce and `WHEN` timestamp in `+ses`.
+The native client keeps those fields and submits them with `REPT` (the local
+persona), `NAME0` through `NAME3` (the `OPPO` seating order), and `RESU`.
+`AUTH` must fit the native 64-byte string buffer, including its terminator.
+`WHEN` accepts a decimal Unix timestamp or the legacy date format; the native
+report serializes it as a decimal timestamp.
+
+`RESU` is standard Base64 of a byte-aligned, big-endian binary payload:
+
+| Offset | Meaning |
+| --- | --- |
+| 0 | Participant count (2–4) |
+| 1 | Mode: 0 Circuit, 1 Sprint, 2 Drag, 3 Drift |
+| 2 | Reporting participant's index |
+| 3–4 | Track ID |
+| 5 | Direction |
+| 6 | Lap setting |
+| 7 onward | One `58 + 8 × laps` byte block per participant |
+
+Within a participant block, index is at 0, position at 2, finish mark at 3,
+total time at 8, best lap at 12, total drift score at `44 + 4 × laps`, and
+car model at `54 + 8 × laps`. Times are big-endian IEEE 754 floats in seconds;
+scores are unsigned big-endian integers. Finish mark 1 denotes a finished
+race. Other fields contain telemetry and per-lap data and must not be treated
+as independently authenticated results.
+
+The report must match the authenticated connection, server-issued nonce,
+timestamp, participant seating and race settings. A parsed payload alone is
+not grounds for accepting a record. The server retains participant reports
+and only accepts an agreed scoreboard; retries must not apply results twice.
+Current tests cover the decoder and server rules, not a completed two-browser
+race. Real native reporting and agreement still require gameplay validation.
+
+Public reference for the packet layout and 35-field player statistics:
+[nfsuserver.cpp](https://github.com/HarpyWar/nfsuserver/blob/5963cd87c4fbc782c713e19c52258d00e0e492f0/nfsuserver/nfsuserver.cpp#L7998)
+and [server.cpp](https://github.com/HarpyWar/nfsuserver/blob/5963cd87c4fbc782c713e19c52258d00e0e492f0/nfsuserver/server.cpp#L1076).

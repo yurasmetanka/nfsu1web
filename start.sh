@@ -51,7 +51,8 @@ needs_server_build() {
   [[ server/Cargo.toml -nt "$SERVER_BIN" ]] && return 0
   [[ -f server/Cargo.lock && server/Cargo.lock -nt "$SERVER_BIN" ]] && return 0
   local newer
-  newer="$(find server/src -type f \( -name '*.rs' -o -name '*.toml' \) -newer "$SERVER_BIN" -print -quit 2>/dev/null || true)"
+  # include_str! embeds the schema and admin page into the binary.
+  newer="$(find server/src -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.sql' -o -name '*.html' \) -newer "$SERVER_BIN" -print -quit 2>/dev/null || true)"
   [[ -n "$newer" ]]
 }
 if [[ "$NO_BUILD" -eq 0 ]] && needs_server_build; then

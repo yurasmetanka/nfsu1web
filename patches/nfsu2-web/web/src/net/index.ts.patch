@@ -1,0 +1,136 @@
+--- a/web/src/net/index.ts
++++ b/web/src/net/index.ts
+@@ -49,8 +49,10 @@
+ import type { GameProcess } from '../host/process';
+ import { HostKind } from '../host/abi';
+ import * as P from './proto';
++import { activeProfile, ensureIdentity, setOnlineName } from '../app/online';
+ 
+ export interface NetOptions {
++  saveDir?: string;
+   /** the name other players see on the switch's peer list */
+   name?: string;
+   /** the switch (default: /lan on this page's origin, wss on https) */
+@@ -211,6 +213,15 @@
+ }
+ 
+ class Link implements NetLink {
++  private identityProfile = '';
++  private identityName = '';
++  private identitySocket: WebSocket | null = null;
++  private identityPending = false;
++  private identityAttempt = 0;
++  private identityRetry = 0;
++  private identityFailures = 0;
++  private txGated = false;              // drainTx stopped at the identity gate
++  private identityTimer: ReturnType<typeof setTimeout> | null = null;
+   state: NetState = 'waiting';
+   vip: string | null = null;
+   peers: NetPeer[] = [];
+@@ -369,6 +380,8 @@
+   }
+   private connect() {
+     if (this.closed) return;
++    if (this.identityTimer) clearTimeout(this.identityTimer);
++    this.identityTimer = null; this.identityPending = false; this.identitySocket = null;
+     const def = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/lan`;
+     const u = new URL(this.o.url ?? def, location.href);
+     // the same address again: the switch waits for the hello with the token (it keeps the address for it a minute)
+@@ -418,6 +431,19 @@
+     ws.onerror = () => { /* onclose follows */ };
+   }
+   private control(m: any) {
++    if (m.t === 'identity') {
++      if (!this.identityPending || !this.identitySocket || this.identitySocket !== this.ws) return;
++      if (this.identityTimer) clearTimeout(this.identityTimer);
++      this.identityTimer = null;
++      if (typeof m.error === 'string') { this.identityFailed(m.error); return; }
++      try { setOnlineName(this.proc.memory, m.name); }
++      catch { this.identityFailed('The online service returned an invalid name.'); return; }
++      this.identityPending = false;
++      this.identityFailures = 0;
++      this.identityName = m.name;
++      this.o.onNotice?.(`Your online name is ${m.name}`);
++      return;
++    }
+     if (m.t === 'welcome' && typeof m.vip === 'number') {
+       const vip = m.vip >>> 0, mask = P.ipNum(String(m.mask ?? '255.255.255.0')) ?? 0xffffff00;
+       const again = this.vipNum === vip;
+@@ -476,12 +502,52 @@
+   }
+ 
+   // ---- C -> switch ----
++  /** Hold online traffic in the mailbox until this socket owns the loaded profile. */
++  private identityReady(newConnection: boolean): boolean {
++    const profile = activeProfile(this.proc.memory), ws = this.ws;
++    if (profile && this.identityProfile === profile && this.identitySocket === ws && !this.identityPending) {
++      if (newConnection) setOnlineName(this.proc.memory, this.identityName);
++      return true;
++    }
++    if (!ws || !this.o.saveDir || this.identityPending || Date.now() < this.identityRetry) return false;
++    if (!profile) { this.identityFailed('Load a driver profile before entering Online.'); return false; }
++    this.identityPending = true;
++    const attempt = ++this.identityAttempt;
++    this.identityProfile = profile;
++    this.identitySocket = ws;
++    this.identityTimer = setTimeout(() => {
++      if (this.identitySocket === ws && this.identityAttempt === attempt) this.identityFailed('The online service did not respond. Try Online again.');
++    }, 15000);
++    void ensureIdentity(this.o.saveDir, profile).then(identity => {
++      if (this.closed || this.ws !== ws || this.identitySocket !== ws || !this.identityPending || this.identityAttempt !== attempt) return;
++      ws.send(JSON.stringify({ t: 'identity', credential: identity.credential, profile }));
++    }).catch(() => {
++      if (this.identitySocket === ws && this.identityAttempt === attempt) this.identityFailed('Could not authenticate your online profile. Check your connection or restore its save backup.');
++    });
++    return false;
++  }
++  private identityFailed(message: string): void {
++    const socket = this.identitySocket;
++    if (this.identityTimer) clearTimeout(this.identityTimer);
++    this.identityTimer = null;
++    this.identityPending = false;
++    this.identitySocket = null;
++    // Back off 5 s, 10 s, … up to a minute so a permanent failure does not
++    // become a tight reconnect cycle.
++    this.identityFailures = Math.min(this.identityFailures + 1, 5);
++    this.identityRetry = Date.now() + Math.min(5000 * 2 ** (this.identityFailures - 1), 60000);
++    this.o.onNotice?.(message);
++    // A late acknowledgement must never authorize a later attempt on the same socket.
++    if (socket && socket === this.ws) socket.close(1000, 'online authentication failed');
++  }
+   private async txLoop(ep: Endpoint) {
+     let sync = 0;                       // turns without a real wait: yield to the event loop now and then
+     while (!this.closed) {
+       const bell = Atomics.load(ep.i32, P.W_TX_BELL);
+       this.checkWant();
+       this.drainTx(ep);
++      // Gated traffic leaves head != tail; poll gently instead of spinning.
++      if (this.identityPending || this.txGated) await new Promise(r => setTimeout(r, 25));
+       const w = Atomics.load(ep.i32, P.W_TX_HEAD) !== Atomics.load(ep.i32, P.W_TX_TAIL) ? null
+         : waitAsync(ep.i32, P.W_TX_BELL, bell, 1000);
+       if (w && w.async) { sync = 0; await w.value; }
+@@ -492,6 +558,7 @@
+     const i32 = ep.i32, dv = ep.dv;
+     let tail = Atomics.load(i32, P.W_TX_TAIL);
+     const head = Atomics.load(i32, P.W_TX_HEAD);
++    this.txGated = false;
+     if (tail === head) return;
+     const c0 = performance.now();
+     const txOff = i32[P.W_TX_OFF], ws = this.ws, open = !!ws && ws.readyState === WebSocket.OPEN && this.state === 'online';
+@@ -500,6 +567,7 @@
+     while (tail !== head) {
+       const s = txOff + ((tail >>> 0) % P.NET_TX_SLOTS) * P.NET_SLOT_BYTES;
+       const len = dv.getUint32(s + P.S_LEN, true);
++      if (open && dv.getUint32(s + P.S_DST_IP, true) === 0x0a4d0001 && !this.identityReady(ep.u8[s + P.S_DATA] === P.NET_LAN_TCP_SYN)) { this.txGated = true; break; }
+       if (dv.getUint32(s + P.S_KIND, true) === P.NET_KIND_NOTICE) {
+         // for this page only, online or not; a copy: TextDecoder does not read shared memory
+         if (len <= P.NET_MAX_PAYLOAD) {
+@@ -641,6 +709,8 @@
+     // send what C queued last (free roam's BYEs, LAN play's FIN/RST) before the socket goes
+     for (const ep of this.eps()) this.drainTx(ep);
+     this.closed = true; this.state = 'closed';
++    if (this.identityTimer) clearTimeout(this.identityTimer);
++    this.identityTimer = null;
+     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }

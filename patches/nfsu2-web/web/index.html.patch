@@ -1,6 +1,6 @@
 --- a/web/index.html
 +++ b/web/index.html
-@@ -2,146 +2,119 @@
+@@ -2,146 +2,120 @@
  <html lang="en">
  <head>
  <meta charset="utf-8">
@@ -69,11 +69,11 @@
 -        <p class="hint">Fan project. Not affiliated with or endorsed by Electronic Arts.</p>
 -        <a class="btn" href="https://discord.gg/25zXmQ2Ua9" target="_blank" rel="noopener noreferrer"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189z"/></svg>Discord</a>
 -      </div>
--    </div>
--    <div class="bar" id="progress" role="progressbar" aria-label="Game loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
--      <div class="bar-fill" id="progress-fill"></div>
 +      <h1 class="wordmark"><span class="wordmark-small">Need for Speed</span><span class="wordmark-name">Underground</span></h1>
      </div>
+-    <div class="bar" id="progress" role="progressbar" aria-label="Game loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+-      <div class="bar-fill" id="progress-fill"></div>
+-    </div>
 +    <div class="bar" id="progress" role="progressbar" aria-label="Game loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="progress-fill"></div></div>
    </header>
  
@@ -86,6 +86,7 @@
 +      <button type="button" data-screen="options" aria-controls="screen-options"><span class="nav-index">02</span><span>Options</span><span class="nav-arrow" aria-hidden="true">›</span></button>
 +      <button type="button" data-screen="controls" aria-controls="screen-controls"><span class="nav-index">03</span><span>Controls</span><span class="nav-arrow" aria-hidden="true">›</span></button>
 +      <button type="button" data-screen="storage" aria-controls="screen-storage"><span class="nav-index">04</span><span>Game data</span><span class="nav-arrow" aria-hidden="true">›</span></button>
++      <button type="button" data-screen="online" aria-controls="screen-online"><span class="nav-index">05</span><span>Online</span><span class="nav-arrow" aria-hidden="true">›</span></button>
 +    </nav>
 +  </aside>
 +
@@ -134,37 +135,6 @@
 -          <div><dt>Hold <kbd>Esc</kbd></dt><dd>Leave full screen</dd></div>
 -        </dl>
 -        <p class="hint">In menus: arrow keys and Enter, Esc goes back. Change keys in the game's Options, Controls. Xbox and PlayStation controllers work too.</p>
--      </div>
--    </section>
--
--    <section class="panel" id="changes" aria-labelledby="changes-title">
--      <h2 id="changes-title">Changes from the original</h2>
--      <ul class="changes">
--        <li>The PC game's own code, recompiled to run in Chrome and Firefox, with WebGPU for the graphics and Web Audio for the sound.</li>
--        <li>Up to 120 fps, widescreen at your screen's resolution.</li>
--        <li>The original look, with the game's graphics settings at their highest.</li>
--        <li>Startup movies skip with one press.</li>
--        <li>Free roam and Online mode with friends on this server, no EA account needed.</li>
--        <li>A horn to honk at the other players, in free roam and in races.</li>
--        <li>Xbox and PlayStation controllers, with rumble.</li>
--        <li>The game pauses when its tab is in the background, except in LAN and Online play.</li>
--        <li>Autosave for every profile, and a note each time the game saves.</li>
--        <li>Saves stay in this browser, with zip backups. Profiles from the PC game come in too.</li>
--      </ul>
--    </section>
--  </div>
--
--  <div class="content">
--    <section class="panel" id="saves" aria-labelledby="saves-title">
--      <h2 id="saves-title">Saves</h2>
--      <ul class="profiles" id="profiles" aria-label="Profiles in this browser"></ul>
--      <p class="hint">Quit from the game's main menu, or <kbd>F9</kbd> then Quit game, so a save in progress is never cut short.</p>
--      <h3>Backup</h3>
--      <p class="hint">One zip with your profiles, the game's options, settings.ini and F12 screenshots. Restoring a backup replaces all of them in this browser.
--        Profiles from the PC game restore too, beside the ones here: zip the folder <code>%LOCALAPPDATA%\NFS Underground 2</code>, or pick a profile's own file in it.</p>
--      <div class="row">
--        <button type="button" class="btn" id="export">Download a backup</button>
--        <label class="btn file-btn">Restore a backup<input type="file" id="import"></label>
 +      <div class="screen-strip"><span><kbd>Enter</kbd> Start</span><span><kbd>F9</kbd> Menu while playing</span></div>
 +      <div class="mobile-pwa-note" id="mobile-pwa-note">
 +        <div class="pwa-header">
@@ -199,17 +169,48 @@
 +          </div>
 +        </div>
        </div>
+-    </section>
+ 
+-    <section class="panel" id="changes" aria-labelledby="changes-title">
+-      <h2 id="changes-title">Changes from the original</h2>
+-      <ul class="changes">
+-        <li>The PC game's own code, recompiled to run in Chrome and Firefox, with WebGPU for the graphics and Web Audio for the sound.</li>
+-        <li>Up to 120 fps, widescreen at your screen's resolution.</li>
+-        <li>The original look, with the game's graphics settings at their highest.</li>
+-        <li>Startup movies skip with one press.</li>
+-        <li>Free roam and Online mode with friends on this server, no EA account needed.</li>
+-        <li>A horn to honk at the other players, in free roam and in races.</li>
+-        <li>Xbox and PlayStation controllers, with rumble.</li>
+-        <li>The game pauses when its tab is in the background, except in LAN and Online play.</li>
+-        <li>Autosave for every profile, and a note each time the game saves.</li>
+-        <li>Saves stay in this browser, with zip backups. Profiles from the PC game come in too.</li>
+-      </ul>
+-    </section>
+-  </div>
++    </div>
+ 
+-  <div class="content">
+-    <section class="panel" id="saves" aria-labelledby="saves-title">
+-      <h2 id="saves-title">Saves</h2>
+-      <ul class="profiles" id="profiles" aria-label="Profiles in this browser"></ul>
+-      <p class="hint">Quit from the game's main menu, or <kbd>F9</kbd> then Quit game, so a save in progress is never cut short.</p>
+-      <h3>Backup</h3>
+-      <p class="hint">One zip with your profiles, the game's options, settings.ini and F12 screenshots. Restoring a backup replaces all of them in this browser.
+-        Profiles from the PC game restore too, beside the ones here: zip the folder <code>%LOCALAPPDATA%\NFS Underground 2</code>, or pick a profile's own file in it.</p>
+-      <div class="row">
+-        <button type="button" class="btn" id="export">Download a backup</button>
+-        <label class="btn file-btn">Restore a backup<input type="file" id="import"></label>
+-      </div>
 -      <p class="msg" id="saves-msg" role="status"></p>
 -      <p class="msg warn" id="storage-note" hidden></p>
 -    </section>
- 
+-
 -    <section class="panel" id="online" aria-labelledby="online-title">
 -      <h2 id="online-title">Online</h2>
 -      <p class="hint" id="online-note" hidden></p>
 -      <div id="online-body"></div>
 -    </section>
-+    </div>
- 
+-
 -    <section class="panel" id="settings" aria-labelledby="settings-title">
 +    <div class="menu-screen" id="screen-options" data-menu-screen="options" hidden>
 +      <section class="panel" id="settings" aria-labelledby="settings-title">
@@ -222,13 +223,14 @@
          <summary>Edit settings.ini as text</summary>
          <textarea id="settings-text" spellcheck="false" rows="20" wrap="off" aria-label="settings.ini"></textarea>
          <div class="row">
-@@ -150,8 +123,25 @@
+@@ -150,8 +124,25 @@
          </div>
        </details>
      </section>
 +      <p class="screen-note">For transmission, difficulty and the music / effects mix, use Options inside the game.</p>
 +    </div>
-+
+ 
+-    <section class="panel" id="game-data" aria-labelledby="game-data-title">
 +    <div class="menu-screen" id="screen-controls" data-menu-screen="controls" hidden>
 +      <section class="panel" id="controls" aria-labelledby="controls-title">
 +        <h2 id="controls-title">Controls</h2>
@@ -242,14 +244,13 @@
 +        <div id="controller-settings"></div>
 +      </section>
 +    </div>
- 
--    <section class="panel" id="game-data" aria-labelledby="game-data-title">
++
 +    <div class="menu-screen" id="screen-storage" data-menu-screen="storage" hidden>
 +      <section class="panel" id="game-data" aria-labelledby="game-data-title">
        <h2 id="game-data-title">Game data on this PC</h2>
        <p class="hint" id="cache-info">Counting…</p>
        <div class="bar" id="data-bar" role="progressbar" aria-label="Game data preload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
-@@ -163,14 +153,33 @@
+@@ -163,14 +154,53 @@
        </div>
        <p class="msg" id="data-msg" role="status"></p>
      </section>
@@ -258,6 +259,8 @@
 +        <h2 id="saves-title">Save data</h2>
 +        <ul class="profiles" id="profiles" aria-label="Profiles in this browser"></ul>
 +        <p class="hint">Back up your game saves and settings in one ZIP file.</p>
++        <label class="hint"><input type="checkbox" id="export-online" checked> Include online accounts for moving to another device</label>
++        <p class="hint">Anyone with an included account can use it. Uncheck this when sharing saves.</p>
 +        <div class="row">
 +          <button type="button" class="btn" id="export">Download backup</button>
 +          <label class="btn file-btn">Restore backup<input type="file" id="import"></label>
@@ -271,6 +274,24 @@
 -  <footer class="foot">
 -    <p class="hint">Contact for rights holders: <a href="mailto:legal@nfsu2.xyz">legal@nfsu2.xyz</a></p>
 -  </footer>
++    <div class="menu-screen" id="screen-online" data-menu-screen="online" hidden>
++      <section class="panel online-panel" id="online-panel" aria-labelledby="community-title">
++        <div class="row"><h2 id="community-title">Online</h2><button type="button" class="text-btn" id="online-refresh">Refresh</button></div>
++        <h3>News</h3><div id="online-news" aria-live="polite">Loading…</div>
++        <div class="row"><h3>Leaderboard</h3><label>Mode <select id="online-mode"><option value="0">Overall</option><option value="1">Circuit</option><option value="2">Sprint</option><option value="3">Drag</option><option value="4">Drift</option></select></label></div>
++        <div id="online-board" aria-live="polite"></div>
++        <h3>Your records</h3>
++        <label>Driver profile <select id="online-profile"></select></label>
++        <p id="online-stats" role="status"></p><div id="online-records"></div>
++        <h3>Report a player</h3>
++        <form id="online-report">
++          <label>Online name <input type="text" name="target_name" maxlength="12" required autocomplete="off"></label>
++          <label>What happened? <textarea name="reason" maxlength="2000" rows="3" required></textarea></label>
++          <button type="submit" class="btn">Send report</button>
++        </form>
++        <p id="online-report-status" class="msg" role="status"></p>
++      </section>
++    </div>
 +  </div>
 +  <div hidden>
 +<section class="panel" id="online" aria-labelledby="online-title" hidden>
@@ -287,7 +308,7 @@
    <div class="hud-fps" id="fps" hidden></div>
    <div class="toast" id="toast" hidden></div>
    <div class="toast away" id="away" role="status" hidden></div>
-@@ -194,7 +203,6 @@
+@@ -194,7 +224,6 @@
    <div class="menu-actions">
      <button type="button" class="btn selected" data-act="resume">Back to the game</button>
      <button type="button" class="btn" data-act="fullscreen">Full screen</button>

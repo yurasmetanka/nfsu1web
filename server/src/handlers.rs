@@ -18,6 +18,8 @@ use crate::paths::{decoded_parts, resolve_under, RequestError};
 pub struct AppState {
     pub config: Arc<Config>,
     pub lan: LanSwitch,
+    pub store: Arc<crate::store::Store>,
+    pub admin_token: Arc<Option<String>>,
 }
 
 pub async fn handle(

@@ -9,3 +9,12 @@
        onLog: (line, fd, t) => o.log(`${tid(t, fd)} ${line}`),
        onSaved: o.onSaved,
        onNote: o.log,
+@@ -97,7 +97,7 @@
+       ...common, stage: o.stage, toggleFullscreen: o.toggleFullscreen, viewRect: () => s.viewRect(),
+     })).then(i => { s.input = i; });
+     if (o.netName !== null)
+-      void attach('network', () => attachNet(s.proc, { ...common, name: o.netName!, notice: o.notice, back: o.netBack })).then(n => { s.net = n; });
++      void attach('network', () => attachNet(s.proc, { ...common, saveDir: o.saveDir, name: o.netName!, notice: o.notice, back: o.netBack })).then(n => { s.net = n; });
+     return s;
+   }
+ 

@@ -90,6 +90,7 @@ pub struct LanSwitch {
     next_id: Arc<AtomicU64>,
     connections: Arc<Semaphore>,
     max_players: usize,
+    store: Option<Arc<crate::store::Store>>,
 }
 
 struct SwitchInner {
@@ -115,6 +116,7 @@ struct Peer {
     name: String,
     lan: bool,
     tx: Outbox,
+    player_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,16 +129,47 @@ pub struct LanQuery {
 }
 
 impl LanSwitch {
+    #[cfg(test)]
     pub fn new(max_players: usize) -> Self {
+        Self::with_host(max_players, OnlineHost::new(), None)
+    }
+
+    pub fn persistent(max_players: usize, store: Arc<crate::store::Store>) -> Self {
+        Self::with_host(
+            max_players,
+            OnlineHost::persistent(store.clone()),
+            Some(store),
+        )
+    }
+
+    /// Build the host before spawning keepalive so no task can observe a
+    /// non-persistent host or contend for its lock during construction.
+    fn with_host(
+        max_players: usize,
+        host: OnlineHost,
+        store: Option<Arc<crate::store::Store>>,
+    ) -> Self {
         let switch = Self {
             inner: Arc::new(Mutex::new(SwitchInner::new())),
-            online: Arc::new(Mutex::new(OnlineHost::new())),
+            online: Arc::new(Mutex::new(host)),
             next_id: Arc::new(AtomicU64::new(0)),
             connections: Arc::new(Semaphore::new(max_players + 32)),
             max_players,
+            store,
         };
         switch.spawn_online_keepalive();
         switch
+    }
+
+    pub async fn online_presence(&self) -> Value {
+        self.online.lock().await.presence()
+    }
+
+    pub async fn kick(&self, player_id: i64) {
+        let g = self.inner.lock().await;
+        for peer in g.peers.values().filter(|p| p.player_id == Some(player_id)) {
+            peer.tx.stop.send_replace(true);
+        }
     }
 
     /// nfsuserver sends `~png` after ~30s idle so clients do not drop the lobby.
@@ -174,6 +207,7 @@ pub async fn lan_ws(
     ws: WebSocketUpgrade,
     Query(_q): Query<LanQuery>,
     State(switch): State<LanSwitch>,
+    crate::throttle::Client(client): crate::throttle::Client,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if let Err(resp) = check_lan_origin(&headers) {
@@ -186,14 +220,14 @@ pub async fn lan_ws(
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            peer_task(socket, switch).await;
+            peer_task(socket, switch, client).await;
         })
         .into_response()
 }
 
 /// Reject cross-origin `/lan` when an Origin is present. Missing Origin is
 /// allowed for local tooling (Node smoke); browsers always send Origin.
-fn check_lan_origin(headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
+pub(crate) fn check_lan_origin(headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
     let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
         return Ok(());
     };
@@ -234,7 +268,7 @@ pub async fn players(State(switch): State<LanSwitch>) -> impl IntoResponse {
     }))
 }
 
-async fn peer_task(socket: WebSocket, switch: LanSwitch) {
+async fn peer_task(socket: WebSocket, switch: LanSwitch, client: std::net::IpAddr) {
     let (mut sink, mut stream) = socket.split();
     let (sender, mut rx) = mpsc::channel::<Message>(MAX_QUEUE);
     let (stop, mut stopped) = watch::channel(false);
@@ -328,6 +362,16 @@ async fn peer_task(socket: WebSocket, switch: LanSwitch) {
                 }
                 let Some(id) = peer_id else { continue };
                 match t {
+                    "identity" => {
+                        let result = bind_identity(&switch, id, client, &v).await;
+                        let reply = match result {
+                            Ok(player) => {
+                                json!({"t":"identity","player_id":player.id,"name":player.name})
+                            }
+                            Err(error) => json!({"t":"identity","error":error}),
+                        };
+                        tx.send(Message::Text(reply.to_string().into()));
+                    }
                     "ping" => {
                         let idn = v.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
                         tx.send(Message::Text(
@@ -407,6 +451,7 @@ async fn attach(switch: &LanSwitch, hello: &Value, tx: Outbox) -> Result<u64, &'
                 name: name.clone(),
                 lan,
                 tx: tx.clone(),
+                player_id: None,
             },
         );
         g.by_vip.insert(vip, id);
@@ -455,12 +500,74 @@ async fn detach(switch: &LanSwitch, id: u64) {
         let Some(peer) = g.peers.remove(&id) else {
             return;
         };
-        peer.vip
+        (peer.vip, peer.player_id)
     };
+    let (gone, player_id) = gone;
+    if let (Some(store), Some(player_id)) = (&switch.store, player_id) {
+        if let Err(error) = store.presence(player_id, &gone.to_string(), "offline") {
+            eprintln!("[online] presence offline: {error}");
+        }
+    }
     let replies = switch.online.lock().await.disconnect_peer(gone);
     deliver_online_replies(switch, &replies).await;
     switch.inner.lock().await.by_vip.remove(&gone);
     broadcast_delta(switch, Vec::new(), vec![gone], None).await;
+}
+
+async fn bind_identity(
+    switch: &LanSwitch,
+    id: u64,
+    client: std::net::IpAddr,
+    value: &Value,
+) -> Result<crate::store::Player, String> {
+    let store = switch
+        .store
+        .as_ref()
+        .ok_or("Online persistence is unavailable")?;
+    let token = value
+        .get("credential")
+        .and_then(Value::as_str)
+        .ok_or("Missing credential")?;
+    let player =
+        crate::throttle::login_player(store, client, token).map_err(|e| e.message())?;
+    let vip = {
+        let mut g = switch.inner.lock().await;
+        if g.peers
+            .values()
+            .any(|p| p.id != id && p.player_id == Some(player.id))
+        {
+            return Err("This player is already connected on another device or tab".into());
+        }
+        let peer = g.peers.get_mut(&id).ok_or("Connection closed")?;
+        peer.player_id = Some(player.id);
+        peer.name = player.name.clone();
+        peer.vip
+    };
+    store.presence(player.id, &vip.to_string(), "lobby")?;
+    let replies = switch
+        .online
+        .lock()
+        .await
+        .bind_identity(vip, player.clone());
+    // `detach` removes the peer before releasing its Online state. If it ran
+    // while this bind was in flight, undo the bind so the address does not
+    // keep a closed connection's identity.
+    if !switch.inner.lock().await.peers.contains_key(&id) {
+        switch.online.lock().await.disconnect_peer(vip);
+        if let Err(error) = store.presence(player.id, &vip.to_string(), "offline") {
+            eprintln!("[online] presence offline: {error}");
+        }
+        return Err("Connection closed".into());
+    }
+    deliver_online_replies(switch, &replies).await;
+    broadcast_delta(
+        switch,
+        vec![json!({"vip":vip,"name":player.name})],
+        Vec::new(),
+        None,
+    )
+    .await;
+    Ok(player)
 }
 
 async fn set_lan(switch: &LanSwitch, id: u64, on: bool) {

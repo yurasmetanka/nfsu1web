@@ -14,12 +14,22 @@
  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: none; touch-action: none; }
  .stage.cursor canvas { cursor: default; }
  .hud-fps {
-@@ -306,3 +311,365 @@
+@@ -305,4 +310,375 @@
+ }
  @media (prefers-reduced-motion: reduce) {
    *, *::before, *::after { transition: none !important; animation: none !important; }
- }
++}
 +
 +/* Original menu treatment. No game artwork, fonts or textures are bundled. */
++.online-panel h3 { margin: 24px 0 12px; }
++.online-panel article p { white-space: pre-wrap; overflow-wrap: anywhere; }
++.online-panel table { width: 100%; border-collapse: collapse; font-size: 14px; }
++.online-panel th, .online-panel td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--line); }
++.online-panel label { display: block; margin: 10px 0; }
++.online-panel select, .online-panel input, .online-panel textarea { background: var(--field); color: var(--text); border: 1px solid var(--line); padding: 8px; font: inherit; max-width: 100%; }
++.online-panel textarea { display: block; width: 100%; resize: vertical; margin-top: 8px; }
++.online-panel #online-board { overflow-x: auto; }
++.profiles .row input { background: var(--field); color: var(--text); border: 1px solid var(--line); padding: 8px; }
 +:root {
 +  --bg: #090e12;
 +  --frame: #10171c;
@@ -210,7 +220,7 @@
 +.tc[data-ctl="hb"] {
 +  right: calc(var(--r) + 106px * var(--ts)); bottom: calc(var(--b) + 116px * var(--ts)); width: calc(56px * var(--ts)); height: calc(56px * var(--ts));
 +  font-size: calc(12px * var(--ts)); line-height: calc(14px * var(--ts));
-+}
+ }
 +.touch { --gb: calc(88px * var(--ts)); }
 +.touch[data-steering="stick"] { --gb: calc(132px * var(--ts)); }
 +.touch[data-steering="tilt"] { --gb: calc(112px * var(--ts)); }
