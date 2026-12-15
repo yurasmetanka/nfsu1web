@@ -8,3 +8,12 @@
    const served = blockRuns(m), runMax = served ? 1 : RUN;
    const scan = await scanCache(manifestFiles(m).filter(fetchedAhead));
    const total = scan.total;
+@@ -103,7 +104,7 @@
+         const bi = at / BLOCK, len = blockLen(run.f.size, bi), k = Math.min(len - fill, value.length - o);
+         buf.set(value.subarray(o, o + k), fill); fill += k; o += k;
+         if (fill < len) continue;
+-        if (!cf.have[bi]) { putBlock(cf, bi, buf.subarray(0, len)); have += len; progress(); }
++        if (!cf.have[bi] && putBlock(cf, bi, buf.subarray(0, len))) { have += len; progress(); }
+         at += len; fill = 0;
+         if (at >= end) { await rd.cancel(); return; }
+       }

@@ -5,7 +5,7 @@
    CTL_IO_DOORBELL, E, MAX_THREADS, Op, RPC_DONE, RPC_POSTED, RPC_SLOT, RPC_TAKEN, type BootConfig,
  } from './proto';
 -import { BLOCK, CACHE_DIR, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, type CacheFile, type Manifest } from './datacache';
-+import { BLOCK, CACHE_DIR, ZERO_BLOCK, allZero, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, type CacheFile, type Manifest } from './datacache';
++import { BLOCK, CACHE_DIR, ZERO_BLOCK, allZero, blockRuns, cacheKey, dataUrl, openCacheFile, putBlock, runUrl, setHave, type CacheFile, type Manifest } from './datacache';
  
  interface Init { memory: WebAssembly.Memory; ctl: SharedArrayBuffer; rpc: SharedArrayBuffer; cfg: BootConfig }
  
@@ -17,7 +17,7 @@
    runs = blockRuns(m);
    dataRoot = mkdirNode('', '');
    for (const f of m.files) {
-@@ -168,7 +169,12 @@
+@@ -168,11 +169,17 @@
      const start = bi * BLOCK, len = Math.min(BLOCK, n.size - start);
      const cf = await cacheFile(n);
      if (cf && cf.have[bi]) {
@@ -27,7 +27,13 @@
 +      const b = new Uint8Array(len), got = cf.h.read(b, { at: start });
 +      if (got === len && (cf.have[bi] === ZERO_BLOCK || !allZero(b))) { memPut(key, b); return b; }
 +      note(`[data] ${n.path}: cached block ${bi} is ${got < len ? `${got} of ${len} bytes` : 'empty'}; fetching it again`);
-+      cf.have[bi] = 0;
++      setHave(cf, bi, 0);
      }
      const b = await fetchBlock(n, bi, start, len);
-     if (cf) putBlock(cf, bi, b);
+-    if (cf) putBlock(cf, bi, b);
+     memPut(key, b);
++    // kept after the read is answered: putBlock's flush must not hold up the game
++    if (cf) setTimeout(() => putBlock(cf, bi, b), 0);
+     return b;
+   })();
+   inflight.set(key, p);

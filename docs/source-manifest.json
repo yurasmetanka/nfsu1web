@@ -630,10 +630,11 @@
     "upstream_revision": "31da468582c3de14fd6f4233831f62816e2df83d",
     "sources": [
       "web/src/host/datacache.ts",
-      "web/src/host/io-worker.ts"
+      "web/src/host/io-worker.ts",
+      "web/src/host/predownload-worker.ts"
     ],
     "license": "MIT; patches/nfsu2-web.LICENSE",
-    "implementation": "Flush a cached 1 MiB block before marking it present, and mark a block that is zeros on the server with 2 in the .have map. The I/O worker fetches again a cached block that reads short, or reads as zeros without that mark, instead of passing it to the game. NFSU1's .mad parser (0x411d30) loops forever on a zero chunk length and the movie player waits without a timeout, so a lost movie block hangs the game before story events 78 and 92.",
+    "implementation": "Flush a cached 1 MiB block before marking it present, and mark a block that is zeros on the server with 2 in the .have map. The I/O worker fetches again a cached block that reads short, or reads as zeros without that mark, instead of passing it to the game, clears its mark on disk, and stores the new block after the read is answered so the flush does not delay the game. Predownload counts only blocks it wrote. NFSU1's .mad parser (0x411d30) loops forever on a zero chunk length and the movie player waits without a timeout, so a lost movie block hangs the game before story events 78 and 92.",
     "validation": "Patches apply to the pinned upstream files; the changed files type-check and the bundle builds; putBlock order and the zero mark were checked in Node with a fake handle. Browser/game confirmation required."
   }
 }
