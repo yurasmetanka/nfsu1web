@@ -1,0 +1,20 @@
+--- a/runtime/watchdog.c
++++ b/runtime/watchdog.c
+@@ -6,7 +6,7 @@
+  *
+  *   NFSU2_WATCHDOG=<s>   seconds without a Present before the report
+  *                        (default 15; 0 turns the watchdog off).  While the
+- *                        game is loading (GameFlow [0x8654a4] other than
++ *                        game is loading (NFSU1 GameFlow [0x77a920] other than
+  *                        3 = front end and 6 = in game) the limit is at
+  *                        least 20 s.  It used to be 60 s, and players stuck
+  *                        on a loading screen reloaded before the report
+@@ -102,7 +102,7 @@
+             atomic_store(&g_wd_present_us, wd_now_us());   /* the limit restarts on return */
+             reported = 0; continue; }
+         double stalled = (wd_now_us() - last) / 1e6;
+-        uint32_t flow = mem_is_committed(0x8654a4u) ? MR32(0x8654a4u) : 0u;
++        uint32_t flow = mem_is_committed(0x77a923u) ? MR32(0x77a920u) : 0u;
+         double l = (flow == 3u || flow == 6u) ? lim : (lim > 20.0 ? lim : 20.0);
+         if (stalled < l){ reported = 0; continue; }
+         if (!reported){ reported = 1; wd_report(stalled, flow); }
