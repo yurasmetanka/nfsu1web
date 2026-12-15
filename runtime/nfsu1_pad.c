@@ -72,7 +72,8 @@ static void default_fe_table(CPU *c, uint32_t ch){
 extern void __real_sub_004063a0(CPU *);
 void __wrap_sub_004063a0(CPU *c){
     uint32_t ch = c->edi;
+    int32_t slot = (int32_t)c->eax;          /* < 0: no device, the channel is left as it was */
     __real_sub_004063a0(c);
-    if (!ch || !mem_is_committed(ch) || !mem_is_committed(ch + 0x26bu)) return;
+    if (slot < 0 || !ch || !mem_is_committed(ch) || !mem_is_committed(ch + 0x26bu)) return;
     if (fe_table_empty(ch) && pad_channel(c, ch)) default_fe_table(c, ch);
 }
