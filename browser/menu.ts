@@ -1,5 +1,5 @@
 import { mountKeyboardControls } from './keyboard';
-import { markTouch, mountTouchSettings, noPinchZoom } from './touch';
+import { markTouch, mountTouchSettings, noPinchZoom, touchFirst } from './touch';
 
 /** Page navigation stays outside the game canvas and its input handlers. */
 export function mountMenu() {
@@ -55,7 +55,8 @@ function mountControllerSettings(): void {
  * button is pressed after that.  The game's own poller starts with the game, and the game
  * looks for controllers as it starts, so a button pressed on this screen would go unseen
  * and the controller would show up only after the game had started.  Watch from page load
- * and show the controller here, so a press before Start counts. */
+ * and show the controller here, so a press before Start counts.  The line stays hidden
+ * while Controls → Controller is Off, and on a touch screen until a controller appears. */
 function watchControllers(): void {
   if (typeof navigator.getGamepads !== 'function') return;
   const strip = document.querySelector<HTMLElement>('#screen-play .screen-strip');
@@ -65,15 +66,22 @@ function watchControllers(): void {
     note.className = 'pad-status';
     strip.append(note);
   }
+  const padOff = () =>
+    document.querySelector<HTMLInputElement>('input[name="set-gamepad"]:checked')?.value === 'off';
   const update = () => {
     const pads = [...navigator.getGamepads()].filter((g): g is Gamepad => !!g && g.connected);
     if (!note) return;
     const name = pads[0]?.id.replace(/\s*\(.*$/, '').trim();
     note.textContent = name ? `Controller ready: ${name}` : 'Controller: press any button to connect';
     note.classList.toggle('ready', !!name);
+    note.hidden = padOff() || (!name && touchFirst());
   };
   addEventListener('gamepadconnected', update);
   addEventListener('gamepaddisconnected', update);
+  // The setting is rendered (and re-rendered) after the settings file loads.
+  addEventListener('change', update);
+  const settings = document.querySelector<HTMLElement>('#controller-settings');
+  if (settings) new MutationObserver(update).observe(settings, { childList: true, subtree: true });
   update();
 }
 
