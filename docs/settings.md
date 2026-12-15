@@ -46,8 +46,9 @@ configuration too; the original English menu calls the category “Controller”
 Aliases are stored separately from save backups in browser local storage.
 
 For a controller, keep **Controls → Controller** on, then press a controller
-button with the game tab focused so the browser exposes it. Connecting after
-launch is supported. The default Xbox layout uses the left stick to steer,
+button on the launcher before **Launch game** so the browser exposes it; the
+play screen then shows “Controller ready”. Connecting after launch is
+supported. The default Xbox layout uses the left stick to steer,
 RT for throttle, LT for brake, RB for handbrake, LB for nitrous, A/X to shift
 up/down, B to look back, Y for camera, View to reset and Menu to pause.
 Use the D-pad or left stick in menus, A to select and B to go back.

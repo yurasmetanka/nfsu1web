@@ -64,6 +64,7 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-i
 .play kbd { font-size: 11px; font-style: normal; line-height: 20px; opacity: .7; }
 .screen-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 15px 22px; padding-top: 20px; color: #92a2ac; font-size: 11px; }
 .screen-strip > span { display: inline-flex; align-items: center; gap: 7px; }
+.screen-strip .pad-status.ready { color: #aebbc3; }
 .screen-strip kbd { font: 400 10px/17px var(--mono); min-width: 24px; padding: 0 5px; border-color: #40505b; border-radius: 2px; color: #aebbc3; }
 .underground-menu h2 { font-family: var(--display); font-size: 25px; text-transform: uppercase; font-weight: 800; letter-spacing: .03em; margin-bottom: 22px; }
 .underground-menu h3 { color: #ced8dc; font-size: 15px; text-transform: uppercase; letter-spacing: .05em; }

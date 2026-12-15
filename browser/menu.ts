@@ -32,6 +32,7 @@ export function mountMenu() {
   mountTouchSettings(touchRoot);
   if (kbRoot) mountKeyboardControls(kbRoot);
   mountControllerSettings();
+  watchControllers();
   initPwaInstall();
   show('play');
 }
@@ -48,6 +49,32 @@ function mountControllerSettings(): void {
   };
   new MutationObserver(move).observe(source, { childList: true, subtree: true });
   move();
+}
+
+/** Browsers report a controller to a page only once the page uses the Gamepad API and a
+ * button is pressed after that.  The game's own poller starts with the game, and the game
+ * looks for controllers as it starts, so a button pressed on this screen would go unseen
+ * and the controller would show up only after the game had started.  Watch from page load
+ * and show the controller here, so a press before Start counts. */
+function watchControllers(): void {
+  if (typeof navigator.getGamepads !== 'function') return;
+  const strip = document.querySelector<HTMLElement>('#screen-play .screen-strip');
+  let note: HTMLSpanElement | null = null;
+  if (strip) {
+    note = document.createElement('span');
+    note.className = 'pad-status';
+    strip.append(note);
+  }
+  const update = () => {
+    const pads = [...navigator.getGamepads()].filter((g): g is Gamepad => !!g && g.connected);
+    if (!note) return;
+    const name = pads[0]?.id.replace(/\s*\(.*$/, '').trim();
+    note.textContent = name ? `Controller ready: ${name}` : 'Controller: press any button to connect';
+    note.classList.toggle('ready', !!name);
+  };
+  addEventListener('gamepadconnected', update);
+  addEventListener('gamepaddisconnected', update);
+  update();
 }
 
 function initPwaInstall(): void {
