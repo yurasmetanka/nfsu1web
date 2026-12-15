@@ -69,9 +69,14 @@ function watchControllers(): void {
   const padOff = () =>
     document.querySelector<HTMLInputElement>('input[name="set-gamepad"]:checked')?.value === 'off';
   const update = () => {
-    const pads = [...navigator.getGamepads()].filter((g): g is Gamepad => !!g && g.connected);
     if (!note) return;
-    const name = pads[0]?.id.replace(/\s*\(.*$/, '').trim();
+    let pads: Gamepad[] = [];
+    try {
+      pads = [...navigator.getGamepads()].filter((g): g is Gamepad => !!g && g.connected);
+    } catch { /* a permissions policy can block the Gamepad API */ }
+    // the controller the game will use: the first with the standard mapping
+    const pad = pads.find(g => g.mapping === 'standard') ?? pads[0];
+    const name = pad?.id.replace(/\s*\(.*$/, '').trim();
     note.textContent = name ? `Controller ready: ${name}` : 'Controller: press any button to connect';
     note.classList.toggle('ready', !!name);
     note.hidden = padOff() || (!name && touchFirst());
